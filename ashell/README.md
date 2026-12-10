@@ -49,11 +49,19 @@ In the **SSH** tab, add the host and tap **🔑 Set up key login**, then **Start
 1. Creates this iPhone's SSH key (ed25519) in `~/Documents/.ssh/`, where a-Shell's `ssh` looks for keys. It does this only if no key exists yet.
 2. Connects to the server and adds the key to `~/.ssh/authorized_keys`. It skips this if the key is already there.
 
-You type the server password **once**. a-Shell's `ssh` reads passwords from its own terminal, so NetKit can't type it for you. When that happens, a yellow note on the host card tells you what to do:
+You type the server password **once**. a-Shell's `ssh` reads passwords from its own terminal, so NetKit can't type it for you. A yellow note on the host card tells you what to do:
 
 - Tap the **terminal icon** at the top left of the dashboard.
-- If it asks for a key **passphrase**, just press **Return**. Then type the server **password** and press Return.
+- Type the server **password** and press Return. On older a-Shell versions it first asks for a key passphrase: just press **Return** there.
 - Tap **🌐** in the keyboard toolbar to return to the dashboard. Running jobs reconnect automatically.
+- To cancel, press Return on the empty password prompt. Don't use Ctrl-C: that stops NetKit itself.
+
+NetKit works with both of a-Shell's ssh clients, detecting which one you have with `ssh -V`:
+
+- **OpenSSH** (newer a-Shell): servers you haven't connected to before are trusted on first connect (`StrictHostKeyChecking=accept-new`), and a **changed** host key is still refused. Normal commands use `BatchMode`, so a host without key login fails straight away with a note and a **Set up key login** button, instead of waiting for a hidden password prompt. Keys and `known_hosts` are in `~/Documents/.ssh/`.
+- **Older libssh2 client:** host keys are accepted automatically, and NetKit detects its password prompts and shows the same note.
+
+Exit codes shown in the dashboard are the remote command's real exit code. Common failures (permission denied, connection refused, unreachable, changed host key) show a short explanation, and a changed host key gets a **Forget saved host key** button.
 
 When setup finishes, the host shows **🔑 key**, and commands run without prompts. The same yellow note appears whenever a command on a host without key login is waiting for a password, instead of looking frozen.
 

@@ -17,6 +17,7 @@ import ctypes
 import ctypes.util
 import errno
 import json
+import re
 import os
 import random
 import secrets
@@ -806,7 +807,46 @@ class MQTT:
 #   * kills it when the time limit passes
 # The wrapper travels base64-encoded, so the local command line needs only one
 # level of simple quoting whatever the user typed.
-SSH_LOCK = threading.Lock()  # a-Shell runs one foreground command at a time
+SSH_LOCK = threading.RLock()  # a-Shell runs one foreground command at a time
+_SSH_FLAVOR = None
+
+
+def ssh_flavor():
+    """'openssh' (a-Shell's newer stock client) or 'legacy' (libssh2 client: only -p/-q)."""
+    global _SSH_FLAVOR
+    if _SSH_FLAVOR is None:
+        path = os.path.join(HERE, ".ssh_ver.txt")
+        try:
+            with SSH_LOCK:
+                os.system(f"ssh -V > {_shq(path)} 2>&1")
+            text = open(path, errors="replace").read()
+        except Exception:
+            text = ""
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        _SSH_FLAVOR = "openssh" if "OpenSSH" in text else "legacy"
+        log("ssh client:", _SSH_FLAVOR, "|", text.strip().splitlines()[0][:80] if text.strip() else "?")
+    return _SSH_FLAVOR
+
+
+def ssh_options(batch):
+    """Extra options for OpenSSH; none for the legacy client (it rejects them)."""
+    if ssh_flavor() != "openssh":
+        return []
+    kd = key_dir()
+    opts = ["-o", "StrictHostKeyChecking=accept-new",
+            "-o", "UserKnownHostsFile=" + os.path.join(kd, "known_hosts"),
+            "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "LogLevel=ERROR"]
+    if batch:
+        opts += ["-o", "BatchMode=yes"]  # never wait on a hidden password prompt
+    else:
+        opts += ["-o", "NumberOfPasswordPrompts=1"]  # an empty Return cancels cleanly
+    for k in list_keys()["keys"][:4]:
+        opts += ["-i", os.path.join(kd, k["name"])]
+    return opts
 
 REMOTE_WRAPPER = r"""rm -f "$0"
 NK_MAX=__MAX__
@@ -831,12 +871,13 @@ if [ "$NK_WATCH" = 1 ]; then
 fi
 ( sleep "$NK_MAX" & wait $!; echo "[netkit] time limit reached (${NK_MAX}s), stopping"; nk_kill "$NK_P" ) &
 NK_T=$!
-trap 'nk_kill "$NK_P"; [ -n "$NK_W" ] && nk_kill "$NK_W"; nk_kill "$NK_T"; exit 143' TERM HUP INT
+trap 'nk_kill "$NK_P"; [ -n "$NK_W" ] && nk_kill "$NK_W"; nk_kill "$NK_T"; printf '"'"'__NK_RC__=143\n'"'"'; exit 143' TERM HUP INT
 exec 3<&-
 wait "$NK_P"
 NK_RC=$?
 [ -n "$NK_W" ] && nk_kill "$NK_W"
 nk_kill "$NK_T"
+printf '__NK_RC__=%s\n' "$NK_RC"
 exit "$NK_RC"
 """
 
@@ -845,7 +886,7 @@ def _shq(s: str) -> str:
     return "'" + s.replace("'", "'\"'\"'") + "'"
 
 
-def build_ssh_command(host, command, max_seconds, watch, out_path, in_path=None, job_id=None):
+def build_ssh_command(host, command, max_seconds, watch, out_path, in_path=None, job_id=None, batch=True):
     import base64
     delim = "NK_EOF_" + secrets.token_hex(4)
     script = (REMOTE_WRAPPER.replace("__MAX__", str(int(max_seconds)))
@@ -860,6 +901,7 @@ def build_ssh_command(host, command, max_seconds, watch, out_path, in_path=None,
     port = int(host.get("port") or 22)
     if port != 22:
         parts += ["-p", str(port)]
+    parts += [_shq(o) if " " in o else o for o in ssh_options(batch)]
     parts += [target, _shq(remote)]
     cmd = " ".join(parts)
     if in_path:
@@ -870,7 +912,8 @@ def build_ssh_command(host, command, max_seconds, watch, out_path, in_path=None,
 def _ssh_prefix(host):
     target = f"{host['user']}@{host['host']}" if host.get("user") else host["host"]
     port = int(host.get("port") or 22)
-    return "ssh " + (f"-p {port} " if port != 22 else "") + target
+    opts = " ".join(_shq(o) if " " in o else o for o in ssh_options(True))
+    return "ssh " + (f"-p {port} " if port != 22 else "") + (opts + " " if opts else "") + target
 
 
 AUTH_PROMPTS = [  # messages a-Shell's ssh prints just before waiting on the terminal
@@ -899,6 +942,7 @@ class SSHJob:
         self.writer_fd = None
         self.has_fifo = False
         self.stop_method = "pipe"
+        self.flavor = _SSH_FLAVOR
         threading.Thread(target=self._run, daemon=True).start()
 
     # -- stdin pipe: Stop closes our end, the remote wrapper sees EOF ----------
@@ -972,8 +1016,10 @@ class SSHJob:
                 except (OSError, AttributeError):
                     self.has_fifo = False  # no Stop; time limit still applies
                 open(self.out_path, "wb").close()
+                self.flavor = ssh_flavor()
                 cmd = build_ssh_command(self.host, self.command, self.max_seconds, self.has_fifo,
-                                        self.out_path, self.fifo if self.has_fifo else None, self.id)
+                                        self.out_path, self.fifo if self.has_fifo else None, self.id,
+                                        batch=(self.kind != "setup"))
                 rc = os.system(cmd)
                 self.exit = rc >> 8 if rc and rc > 255 else rc
         except Exception as e:
@@ -1002,6 +1048,13 @@ class SSHJob:
         """'password' / 'key_passphrase' while a-Shell's ssh waits on its terminal, else None."""
         if self.state != "running":
             return None
+        if self.kind == "setup" and self.flavor == "openssh":
+            # OpenSSH writes its password prompt only to the terminal; until the remote
+            # side answers, assume it is waiting there.
+            shown, _ = self._display()
+            real = [ln for ln in shown.decode(errors="replace").splitlines()
+                    if ln.strip() and not ln.startswith(("Warning:", "**"))]
+            return None if real else "password"
         text = self.buf.decode(errors="replace")
         last, kind = -1, None
         for marker, k in AUTH_PROMPTS:
@@ -1013,6 +1066,45 @@ class SSHJob:
         after = [ln for ln in text[last:].splitlines()[1:] if ln.strip() and not ln.startswith(AUTH_NOISE)]
         return None if after else kind
 
+    MARK = b"__NK_RC__="
+
+    def _display(self):
+        """(bytes to show, remote exit code or None). Strips/holds back the exit marker."""
+        raw = bytes(self.buf)
+        i = raw.find(self.MARK)
+        if i >= 0:
+            m = re.match(rb"(-?\d+)", raw[i + len(self.MARK):])
+            return raw[:i], (int(m.group(1)) if m else None)
+        for k in range(min(len(self.MARK), len(raw)), 0, -1):
+            if raw.endswith(self.MARK[:k]):
+                return raw[:-k], None
+        return raw, None
+
+    def exit_code(self):
+        _, rc = self._display()
+        if rc is not None:
+            return rc
+        if self.state in ("done", "stopped"):
+            return self.exit if self.exit else 255  # never reached the remote side
+        return None
+
+    def hint(self):
+        t = bytes(self.buf).decode(errors="replace")
+        if "REMOTE HOST IDENTIFICATION HAS CHANGED" in t or ("Host key verification failed" in t and "accept-new" not in t
+                                                             and "Are you sure" not in t):
+            return "hostkey_changed"
+        if "Host key verification failed" in t:
+            return "hostkey_unknown"
+        if "Permission denied (" in t or "Too many authentication failures" in t:
+            return "auth"
+        if "Connection refused" in t:
+            return "refused"
+        if "timed out" in t or "No route to host" in t or "Network is unreachable" in t:
+            return "unreachable"
+        if "Could not resolve hostname" in t:
+            return "resolve"
+        return None
+
     def summary(self):
         return {"id": self.id, "host_id": self.host.get("id"), "kind": self.kind, "state": self.state,
                 "live": self.live, "command": self.command}
@@ -1021,9 +1113,11 @@ class SSHJob:
         if self.state == "running":
             self._drain()
         elapsed = ((self.ended or time.monotonic()) - self.started) if self.started else 0
-        chunk = bytes(self.buf[since:])
-        return {"id": self.id, "state": self.state, "exit": self.exit, "live": self.live,
-                "size": len(self.buf), "text": chunk.decode(errors="replace"),
+        shown, _ = self._display()
+        chunk = shown[since:]
+        return {"id": self.id, "state": self.state, "exit": self.exit_code(), "live": self.live,
+                "size": len(shown), "text": chunk.decode(errors="replace"), "hint": self.hint(),
+                "flavor": self.flavor,
                 "seconds": round(elapsed, 1), "can_stop": True, "pipe": self.writer_fd is not None,
                 "stop_method": self.stop_method, "prompt": self.prompt(), "kind": self.kind,
                 "host_id": self.host.get("id"), "command": self.command,
@@ -1153,6 +1247,23 @@ def ensure_key():
     return pref[0]["pub"]
 
 
+def forget_host_key(host, port=22):
+    """Remove plain-text known_hosts entries for host from both a-Shell locations."""
+    names = {host, f"[{host}]:{port}"}
+    removed = 0
+    for f in {os.path.join(key_dir(), "known_hosts"),
+              os.path.join(os.path.dirname(key_dir()), "known_hosts")}:
+        try:
+            lines = open(f).read().splitlines(True)
+        except OSError:
+            continue
+        keep = [ln for ln in lines if not (ln.split() and set(ln.split()[0].split(",")) & names)]
+        removed += len(lines) - len(keep)
+        with open(f, "w") as fh:
+            fh.writelines(keep)
+    return removed
+
+
 def install_key_command(pub_line):
     # pub_line is "type base64 comment": no single quotes, safe to embed
     return ("umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && "
@@ -1275,7 +1386,7 @@ def make_handler(app: App):
                 if u.path == "/api/ssh/jobs":
                     return self._send(200, {"jobs": [j.summary() for j in app.ssh_jobs.values()]})
                 if u.path == "/api/keys":
-                    return self._send(200, list_keys())
+                    return self._send(200, dict(list_keys(), client=_SSH_FLAVOR))
                 if u.path == "/api/ssh/job":
                     j = app.ssh_jobs.get(q.get("id", ""))
                     return self._send(200, j.snapshot(int(q.get("since", 0))) if j else {"error": "no such job"})
@@ -1384,6 +1495,11 @@ def make_handler(app: App):
                             app.update_data(lambda d: [h.update(key=True) for h in d["hosts"] if h["id"] == hid])
                     threading.Thread(target=mark_when_done, daemon=True).start()
                     return self._send(200, {"job": job.id})
+                if p == "/api/ssh/forget_hostkey":
+                    host = next((x for x in app.data["hosts"] if x["id"] == b.get("id")), None)
+                    if not host:
+                        return self._send(200, {"error": "unknown host"})
+                    return self._send(200, {"removed": forget_host_key(host["host"], int(host.get("port") or 22))})
                 if p == "/api/ssh/stop":
                     j = app.ssh_jobs.get(b.get("job", ""))
                     if j:
