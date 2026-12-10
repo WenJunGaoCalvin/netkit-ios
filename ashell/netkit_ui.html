@@ -500,7 +500,7 @@ async function pollJob(id){
     const s = await api(`/api/ssh/job?id=${j.job}&since=${j.since}`);
     j.text = (j.text + s.text).slice(-200000); j.since = s.size;
     const wasRunning = j.state==="running"||j.state==="queued";
-    Object.assign(j, {state:s.state, exit:s.exit, seconds:s.seconds, can_stop:s.can_stop, max:s.max, prompt:s.prompt, kind:s.kind, installed:s.installed, hint:s.hint, flavor:s.flavor});
+    Object.assign(j, {state:s.state, exit:s.exit, seconds:s.seconds, can_stop:s.can_stop, max:s.max, prompt:s.prompt, kind:s.kind, installed:s.installed, verified:s.verified, hint:s.hint, flavor:s.flavor});
     if (wasRunning && (s.state==="done"||s.state==="stopped") && s.kind==="setup") setupFinished(id, s);
     showJob(id, !!s.text);
     if (s.state==="running"||s.state==="queued") j.timer = setTimeout(()=>pollJob(id), 400);
@@ -539,16 +539,19 @@ function showJob(id, grew){
     else if (j.prompt==="key_passphrase") bn.innerHTML = `<div class="banner"><b>a-Shell is asking for a key passphrase</b> in its terminal${j.kind==="setup"?" (expected the first time)":""}.<ol>
         <li>Tap the <b>terminal icon</b> at the top left of this page.</li><li>Press <b>Return</b> on the empty passphrase prompt.</li>
         <li>When it asks for the <b>password</b>, type the server password, then Return.</li><li>Then ${back}.</li></ol></div>`;
-    else if (j.kind==="setup" && (j.state==="running"||j.state==="queued")) bn.innerHTML = `<div class="banner"><b>Installing this iPhone's key…</b> If a-Shell asks for a password, a yellow note appears here.</div>`;
-    else if (j.kind==="setup" && j.installed) bn.innerHTML = `<div class="banner ok"><b>Key login is set up.</b> Commands on this host won't ask for a password any more.</div>`;
+    else if (j.kind==="setup" && (j.state==="running"||j.state==="queued")) bn.innerHTML = `<div class="banner"><b>Setting up key login…</b></div>`;
+    else if (j.kind==="setup" && j.installed && j.verified!==false) bn.innerHTML = `<div class="banner ok"><b>Key login is set up.</b> Commands on this host won't ask for a password any more.</div>`;
+    else if (j.kind==="setup" && j.installed) bn.innerHTML = `<div class="banner"><b>The key was added, but a-Shell's ssh couldn't log in with it yet.</b> The output below says why. A common cause is the server rejecting keys for this user (check <span class="mono">~/.ssh</span> permissions or <span class="mono">sshd_config</span>).</div>`;
     else if (done && j.hint && hintHtml[j.hint] && !(j.kind==="setup" && j.hint==="auth"))
       bn.innerHTML = `<div class="banner">${hintHtml[j.hint]}</div>`;
-    else if (j.kind==="setup" && done) bn.innerHTML = `<div class="banner"><b>Key setup didn't finish.</b> ${j.hint==="auth" ? "The password wasn't accepted (or the prompt was cancelled). Tap Set up key login to try again." : "Check the output below, then try again."}</div>`;
+    else if (j.kind==="setup" && done) bn.innerHTML = `<div class="banner"><b>Key setup didn't finish.</b> ${
+        j.hint==="auth" ? "The server didn't accept that username and password. Tap Set up key login to try again."
+        : j.hint && hintHtml[j.hint] ? hintHtml[j.hint] : "Check the output below, then try again."}</div>`;
     else bn.innerHTML = "";
   }
   let box = out.querySelector(".out");
   if (!box){ out.innerHTML = `<div class="out mono ${j.live?"live":""}"></div>`; box = out.querySelector(".out"); }
-  box.classList.toggle("live", j.live);
+  box.classList.toggle("live", j.live || j.kind==="setup");
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   box.textContent = j.text || (queued ? "Queued…" : running ? "Waiting for output… (running, nothing printed yet)" : "(no output)");
   box.style.color = j.text ? "" : "var(--dim)";
@@ -558,22 +561,29 @@ function setupKey(id){
   const h = state.data.hosts.find(x=>x.id===id);
   openSheet("custom", `
     <h3 style="margin:0 0 6px">Set up key login</h3>
-    <div class="small">For <b class="mono">${esc((h.user?h.user+"@":"")+h.host)}</b>. NetKit will:</div>
-    <ol class="small" style="padding-left:20px;line-height:1.5">
+    <div class="small">For <b class="mono">${esc((h.user?h.user+"@":"")+h.host)}${h.port&&h.port!=22?":"+h.port:""}</b>. NetKit will:</div>
+    <ol class="small" style="padding-left:20px;line-height:1.5;margin:6px 0">
       <li>Create this iPhone's SSH key, if it doesn't have one yet.</li>
-      <li>Connect to the server and add the key to <span class="mono">~/.ssh/authorized_keys</span>.</li>
+      <li>Log in once with the password below and add the key to <span class="mono">~/.ssh/authorized_keys</span>.</li>
+      <li>Check that key login works.</li>
     </ol>
-    <div class="banner" style="margin-top:4px">You'll type the server <b>password once</b>, in the a-Shell terminal. A note here tells you when, and what to tap.</div>
+    <label class="f">Password for ${esc(h.user||"root")}</label>
+    <input id="setup-pw" type="password" autocomplete="off" autocapitalize="off" autocorrect="off"
+      onkeydown="if(event.key==='Enter')startSetup('${id}')">
+    <div class="tiny dim" style="margin-top:6px">Used once for this login and never saved.</div>
     <div class="row" style="margin-top:14px"><div class="grow"></div>
       <button class="btn ghost" onclick="closeSheet()">Cancel</button>
-      <button class="btn" style="background:var(--yellow)" onclick="startSetup('${id}')">Start</button></div>`);
+      <button class="btn" style="background:var(--yellow)" onclick="startSetup('${id}')">Set up</button></div>`);
+  setTimeout(()=>{ const el=$("setup-pw"); el && el.focus(); }, 300);
 }
 async function startSetup(id){
+  const pw = $("setup-pw") ? $("setup-pw").value : "";
+  if (!pw) return toast("Enter the server password");
   closeSheet();
   if (isRunning(id)) return toast("Wait for the running command to finish first");
   try{
-    const r = await api("/api/ssh/setupkey",{id});
-    state.jobs[id] = {job:r.job, since:0, text:"", state:"queued", live:false, kind:"setup", exit:null, seconds:0, stopping:false};
+    const r = await api("/api/ssh/setupkey",{id, password:pw});
+    state.jobs[id] = {job:r.job, since:0, text:"", state:"running", live:false, kind:"setup", exit:null, seconds:0, stopping:false};
     showJob(id); pollJob(id); loadKeys();
   }catch(e){ toast(e.message); }
 }

@@ -44,26 +44,27 @@ The dashboard opens inside a-Shell. To switch back to the terminal, use the brow
 
 ## SSH setup (once per server)
 
-In the **SSH** tab, add the host and tap **🔑 Set up key login**, then **Start**. NetKit:
+In the **SSH** tab, add the host, tap **🔑 Set up key login**, type the server password, and tap **Set up**. NetKit:
 
 1. Creates this iPhone's SSH key (ed25519) in `~/Documents/.ssh/`, where a-Shell's `ssh` looks for keys. It does this only if no key exists yet.
-2. Connects to the server and adds the key to `~/.ssh/authorized_keys`. It skips this if the key is already there.
+2. Logs in once with your password and adds the key to `~/.ssh/authorized_keys`. It skips this if the key is already there.
+3. Checks that a-Shell's `ssh` can now log in with the key. When it can, the host shows **🔑 key**.
 
-You type the server password **once**. a-Shell's `ssh` reads passwords from its own terminal, so NetKit can't type it for you. A yellow note on the host card tells you what to do:
+The password is used only for that one login and is never saved. a-Shell's `ssh` can't take a password from a script, so NetKit includes a small pure-Python SSH client just for this step:
 
-- Tap the **terminal icon** at the top left of the dashboard.
-- Type the server **password** and press Return. On older a-Shell versions it first asks for a key passphrase: just press **Return** there.
-- Tap **🌐** in the keyboard toolbar to return to the dashboard. Running jobs reconnect automatically.
-- To cancel, press Return on the empty password prompt. Don't use Ctrl-C: that stops NetKit itself.
+- It uses curve25519 key exchange and chacha20-poly1305 encryption.
+- It verifies the server's ed25519 or RSA host key, and saves it to the same `known_hosts` file that a-Shell's `ssh` uses.
+- It tries password login, then keyboard-interactive.
+- It refuses to send your password if the server's host key has changed.
+
+It needs a server running OpenSSH 6.5 or newer, which covers any current Linux.
 
 NetKit works with both of a-Shell's ssh clients, detecting which one you have with `ssh -V`:
 
-- **OpenSSH** (newer a-Shell): servers you haven't connected to before are trusted on first connect (`StrictHostKeyChecking=accept-new`), and a **changed** host key is still refused. Normal commands use `BatchMode`, so a host without key login fails straight away with a note and a **Set up key login** button, instead of waiting for a hidden password prompt. Keys and `known_hosts` are in `~/Documents/.ssh/`.
-- **Older libssh2 client:** host keys are accepted automatically, and NetKit detects its password prompts and shows the same note.
+- **OpenSSH** (newer a-Shell): servers you haven't connected to before are trusted on first connect (`StrictHostKeyChecking=accept-new`), and a **changed** host key is still refused. Normal commands use `BatchMode`, so a host without key login fails straight away with a note and a **Set up key login** button, instead of waiting for a hidden password prompt.
+- **Older libssh2 client:** host keys are accepted automatically. If a command ends up waiting for a password in the a-Shell terminal, a note says so.
 
 Exit codes shown in the dashboard are the remote command's real exit code. Common failures (permission denied, connection refused, unreachable, changed host key) show a short explanation, and a changed host key gets a **Forget saved host key** button.
-
-When setup finishes, the host shows **🔑 key**, and commands run without prompts. The same yellow note appears whenever a command on a host without key login is waiting for a password, instead of looking frozen.
 
 **This iPhone's SSH key** (bottom of the SSH tab) shows the key's fingerprint and has a **Copy public key** button, for adding the key elsewhere, such as GitHub or a router.
 

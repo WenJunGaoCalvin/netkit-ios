@@ -1272,6 +1272,553 @@ def install_key_command(pub_line):
 
 
 # ============================================================================
+# Minimal pure-Python SSH client, used only for the one-time "install my key"
+# login with a password. a-Shell's ssh can't take a password from a script.
+#   kex: curve25519-sha256   cipher: chacha20-poly1305@openssh.com
+#   host keys: ssh-ed25519, rsa-sha2-512/256 (signature verified, known_hosts TOFU)
+#   auth: password, then keyboard-interactive
+# ============================================================================
+import hashlib as _hl
+import hmac as _hmac
+
+
+class SSHFail(Exception):
+    def __init__(self, msg, hint=None):
+        super().__init__(msg)
+        self.hint = hint
+
+
+def _u32(n):
+    return struct.pack("!I", n)
+
+
+def _mpint(n):
+    if n == 0:
+        return _u32(0)
+    b = n.to_bytes((n.bit_length() + 8) // 8, "big")
+    return _u32(len(b)) + b
+
+
+class _Reader:
+    def __init__(self, b):
+        self.b, self.i = b, 0
+
+    def byte(self):
+        self.i += 1
+        return self.b[self.i - 1]
+
+    def u32(self):
+        self.i += 4
+        return struct.unpack("!I", self.b[self.i - 4:self.i])[0]
+
+    def str(self):
+        n = self.u32()
+        self.i += n
+        return self.b[self.i - n:self.i]
+
+    def bool(self):
+        return self.byte() != 0
+
+
+# --- X25519 (RFC 7748) --------------------------------------------------------
+def _x25519(k: bytes, u: bytes) -> bytes:
+    p = _P
+    k = bytearray(k); k[0] &= 248; k[31] &= 127; k[31] |= 64
+    k = int.from_bytes(k, "little")
+    x1 = int.from_bytes(u, "little") & ((1 << 255) - 1)
+    x2, z2, x3, z3, swap = 1, 0, x1, 1, 0
+    for t in range(254, -1, -1):
+        kt = (k >> t) & 1
+        swap ^= kt
+        if swap:
+            x2, x3, z2, z3 = x3, x2, z3, z2
+        swap = kt
+        a, b = (x2 + z2) % p, (x2 - z2) % p
+        aa, bb = a * a % p, b * b % p
+        e = (aa - bb) % p
+        c, d = (x3 + z3) % p, (x3 - z3) % p
+        da, cb = d * a % p, c * b % p
+        x3 = (da + cb) ** 2 % p
+        z3 = x1 * (da - cb) ** 2 % p
+        x2 = aa * bb % p
+        z2 = e * (aa + 121665 * e) % p
+    if swap:
+        x2, x3, z2, z3 = x3, x2, z3, z2
+    return (x2 * pow(z2, p - 2, p) % p).to_bytes(32, "little")
+
+
+# --- Ed25519 signature verification (RFC 8032) --------------------------------
+_L = 2 ** 252 + 27742317777372353535851937790883648493
+
+
+def _ed_mul(s, P):
+    Q = (0, 1, 1, 0)
+    while s:
+        if s & 1:
+            Q = _ed_add(Q, P)
+        P = _ed_add(P, P)
+        s >>= 1
+    return Q
+
+
+def _ed_decode(b):
+    y = int.from_bytes(b, "little")
+    sign, y = y >> 255, y & ((1 << 255) - 1)
+    if y >= _P:
+        raise ValueError
+    x = _xrecover(y)
+    if (x * x * (-1) + y * y - 1 - _D * x * x * y * y) % _P:
+        raise ValueError
+    if x & 1 != sign:
+        x = _P - x
+    return (x, y, 1, x * y % _P)
+
+
+def _ed_eq(P, Q):
+    return (P[0] * Q[2] - Q[0] * P[2]) % _P == 0 and (P[1] * Q[2] - Q[1] * P[2]) % _P == 0
+
+
+def ed25519_verify(pub, msg, sig):
+    if len(sig) != 64:
+        return False
+    try:
+        A, R = _ed_decode(pub), _ed_decode(sig[:32])
+    except (ValueError, IndexError):
+        return False
+    S = int.from_bytes(sig[32:], "little")
+    if S >= _L:
+        return False
+    h = int.from_bytes(_hl.sha512(sig[:32] + pub + msg).digest(), "little") % _L
+    return _ed_eq(_ed_mul(S, _B), _ed_add(R, _ed_mul(h, A)))
+
+
+def _rsa_verify(e, n, msg, sig, hname):
+    digest_info = {"sha256": bytes.fromhex("3031300d060960864801650304020105000420"),
+                   "sha512": bytes.fromhex("3051300d060960864801650304020305000440")}[hname]
+    k = (n.bit_length() + 7) // 8
+    t = digest_info + _hl.new(hname, msg).digest()
+    em = b"\x00\x01" + b"\xff" * (k - len(t) - 3) + b"\x00" + t
+    return pow(int.from_bytes(sig, "big"), e, n).to_bytes(k, "big") == em
+
+
+def verify_host_sig(key_blob, sig_blob, msg):
+    kr, sr = _Reader(key_blob), _Reader(sig_blob)
+    ktype, stype, sig = kr.str(), sr.str(), sr.str()
+    if ktype == b"ssh-ed25519" and stype == b"ssh-ed25519":
+        return ed25519_verify(kr.str(), msg, sig)
+    if ktype == b"ssh-rsa" and stype in (b"rsa-sha2-256", b"rsa-sha2-512"):
+        e, n = int.from_bytes(kr.str(), "big"), int.from_bytes(kr.str(), "big")
+        return _rsa_verify(e, n, msg, sig, "sha256" if stype == b"rsa-sha2-256" else "sha512")
+    return False
+
+
+# --- ChaCha20-Poly1305 (OpenSSH variant) ---------------------------------------
+def _chacha_block(key, counter, nonce8):
+    def rotl(v, c):
+        return ((v << c) & 0xFFFFFFFF) | (v >> (32 - c))
+    st = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574] + list(struct.unpack("<8I", key)) + \
+        [counter & 0xFFFFFFFF, counter >> 32] + list(struct.unpack("<2I", nonce8))
+    x = st[:]
+    for _ in range(10):
+        for a, b, c, d in ((0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15),
+                           (0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)):
+            x[a] = (x[a] + x[b]) & 0xFFFFFFFF; x[d] = rotl(x[d] ^ x[a], 16)
+            x[c] = (x[c] + x[d]) & 0xFFFFFFFF; x[b] = rotl(x[b] ^ x[c], 12)
+            x[a] = (x[a] + x[b]) & 0xFFFFFFFF; x[d] = rotl(x[d] ^ x[a], 8)
+            x[c] = (x[c] + x[d]) & 0xFFFFFFFF; x[b] = rotl(x[b] ^ x[c], 7)
+    return struct.pack("<16I", *((x[i] + st[i]) & 0xFFFFFFFF for i in range(16)))
+
+
+def _chacha_xor(key, nonce8, data, counter):
+    out = bytearray()
+    for i in range(0, len(data), 64):
+        ks = _chacha_block(key, counter + i // 64, nonce8)
+        chunk = data[i:i + 64]
+        out += bytes(a ^ b for a, b in zip(chunk, ks))
+    return bytes(out)
+
+
+def _poly1305(key, msg):
+    r = int.from_bytes(key[:16], "little") & 0x0ffffffc0ffffffc0ffffffc0fffffff
+    s = int.from_bytes(key[16:], "little")
+    p, acc = (1 << 130) - 5, 0
+    for i in range(0, len(msg), 16):
+        n = int.from_bytes(msg[i:i + 16] + b"\x01", "little")
+        acc = (acc + n) * r % p
+    return ((acc + s) & ((1 << 128) - 1)).to_bytes(16, "little")
+
+
+class MiniSSH:
+    VERSION = b"SSH-2.0-NetKit_1.0"
+
+    def __init__(self, host, port=22, timeout=12):
+        self.host, self.port = host, int(port)
+        self.sock = socket.create_connection((host, self.port), timeout=timeout)
+        self.sock.settimeout(timeout)
+        self.rbuf = b""
+        self.seq_in = self.seq_out = 0
+        self.k_in = self.k_out = None  # (K_main, K_header) after NEWKEYS
+        self.host_key_blob = None
+        self.new_host_key = False
+
+    # -- raw io ----------------------------------------------------------------
+    def _recv(self, n):
+        while len(self.rbuf) < n:
+            d = self.sock.recv(65536)
+            if not d:
+                raise SSHFail("connection closed by server", "refused")
+            self.rbuf += d
+        out, self.rbuf = self.rbuf[:n], self.rbuf[n:]
+        return out
+
+    def send(self, payload):
+        bs = 8
+        if self.k_out:
+            pad = bs - ((1 + len(payload)) % bs)
+        else:
+            pad = bs - ((5 + len(payload)) % bs)
+        if pad < 4:
+            pad += bs
+        body = bytes([pad]) + payload + secrets.token_bytes(pad)
+        if not self.k_out:
+            self.sock.sendall(_u32(len(body)) + body)
+        else:
+            kmain, khead = self.k_out
+            nonce = struct.pack("!Q", self.seq_out)
+            elen = _chacha_xor(khead, nonce, _u32(len(body)), 0)
+            polykey = _chacha_block(kmain, 0, nonce)[:32]
+            ebody = _chacha_xor(kmain, nonce, body, 1)
+            self.sock.sendall(elen + ebody + _poly1305(polykey, elen + ebody))
+        self.seq_out = (self.seq_out + 1) & 0xFFFFFFFF
+
+    def recv(self):
+        while True:
+            if not self.k_in:
+                n = struct.unpack("!I", self._recv(4))[0]
+                if n > 256 * 1024:
+                    raise SSHFail("bad packet length")
+                body = self._recv(n)
+            else:
+                kmain, khead = self.k_in
+                nonce = struct.pack("!Q", self.seq_in)
+                elen = self._recv(4)
+                n = struct.unpack("!I", _chacha_xor(khead, nonce, elen, 0))[0]
+                if n > 256 * 1024:
+                    raise SSHFail("bad packet length")
+                ebody, tag = self._recv(n), self._recv(16)
+                polykey = _chacha_block(kmain, 0, nonce)[:32]
+                if not _hmac.compare_digest(_poly1305(polykey, elen + ebody), tag):
+                    raise SSHFail("message authentication failed")
+                body = _chacha_xor(kmain, nonce, ebody, 1)
+            self.seq_in = (self.seq_in + 1) & 0xFFFFFFFF
+            payload = body[1:len(body) - body[0]]
+            t = payload[0]
+            if t in (2, 4):          # IGNORE, DEBUG
+                continue
+            if t == 1:               # DISCONNECT
+                r = _Reader(payload[1:]); r.u32()
+                raise SSHFail("server disconnected: " + r.str().decode(errors="replace"))
+            return payload
+
+    # -- handshake -------------------------------------------------------------
+    def handshake(self, known_hosts_path):
+        self.sock.sendall(self.VERSION + b"\r\n")
+        while True:  # servers may send banner lines before the version
+            line = b""
+            while not line.endswith(b"\n"):
+                line += self._recv(1)
+                if len(line) > 1024:
+                    raise SSHFail("bad server greeting")
+            if line.startswith(b"SSH-"):
+                v_s = line.rstrip(b"\r\n")
+                break
+        if not (v_s.startswith(b"SSH-2.0") or v_s.startswith(b"SSH-1.99")):
+            raise SSHFail("server does not speak SSH-2")
+
+        def namelist(*xs):
+            return _u32(len(",".join(xs))) + ",".join(xs).encode()
+        i_c = (bytes([20]) + secrets.token_bytes(16)
+               + namelist("curve25519-sha256", "curve25519-sha256@libssh.org", "ext-info-c", "kex-strict-c-v00@openssh.com")
+               + namelist("ssh-ed25519", "rsa-sha2-512", "rsa-sha2-256")
+               + namelist("chacha20-poly1305@openssh.com") * 2
+               + namelist("hmac-sha2-256") * 2 + namelist("none") * 2 + namelist() * 2 + b"\x00" + _u32(0))
+        self.send(i_c)
+        i_s = self.recv()
+        if i_s[0] != 20:
+            raise SSHFail("expected KEXINIT")
+        r = _Reader(i_s[17:])
+        lists = [r.str().decode().split(",") for _ in range(10)]
+        kex = next((k for k in ("curve25519-sha256", "curve25519-sha256@libssh.org") if k in lists[0]), None)
+        hk = next((k for k in ("ssh-ed25519", "rsa-sha2-512", "rsa-sha2-256") if k in lists[1]), None)
+        if not kex or not hk or "chacha20-poly1305@openssh.com" not in lists[2] or "chacha20-poly1305@openssh.com" not in lists[3]:
+            raise SSHFail("server doesn't support the algorithms this setup tool uses "
+                          "(curve25519 + chacha20-poly1305, OpenSSH 6.5 or newer)")
+        strict = "kex-strict-s-v00@openssh.com" in lists[0]
+
+        priv = secrets.token_bytes(32)
+        q_c = _x25519(priv, (9).to_bytes(32, "little"))
+        self.send(bytes([30]) + _u32(32) + q_c)
+        reply = self.recv()
+        if reply[0] != 31:
+            raise SSHFail("unexpected key exchange reply")
+        r = _Reader(reply[1:])
+        k_s, q_s, sig = r.str(), r.str(), r.str()
+        shared = _x25519(priv, q_s)
+        if shared == bytes(32):
+            raise SSHFail("bad key exchange")
+        K = _mpint(int.from_bytes(shared, "big"))
+        s = lambda b: _u32(len(b)) + b
+        H = _hl.sha256(s(self.VERSION) + s(v_s) + s(i_c) + s(i_s) + s(k_s) + s(q_c) + s(q_s) + K).digest()
+        if not verify_host_sig(k_s, sig, H):
+            raise SSHFail("server's host key signature is invalid", "hostkey_changed")
+        self.host_key_blob = k_s
+        self._check_known_host(known_hosts_path, k_s)
+
+        self.send(bytes([21]))
+        if self.recv()[0] != 21:
+            raise SSHFail("expected NEWKEYS")
+
+        def derive(letter):
+            return _hl.sha256(K + H + letter + H).digest() + _hl.sha256(
+                K + H + _hl.sha256(K + H + letter + H).digest()).digest()
+        kc, kd = derive(b"C"), derive(b"D")
+        self.k_out, self.k_in = (kc[:32], kc[32:]), (kd[:32], kd[32:])
+        if strict:
+            self.seq_in = self.seq_out = 0
+
+    def _check_known_host(self, path, key_blob):
+        import base64
+        name = self.host if self.port == 22 else f"[{self.host}]:{self.port}"
+        ktype = _Reader(key_blob).str().decode()
+        b64 = base64.b64encode(key_blob).decode()
+        try:
+            lines = open(path).read().splitlines()
+        except OSError:
+            lines = []
+        for ln in lines:
+            parts = ln.split()
+            if len(parts) < 3 or ln.startswith("#") or parts[0].startswith("@"):
+                continue
+            hosts = parts[0]
+            match = name in hosts.split(",")
+            if hosts.startswith("|1|"):
+                try:
+                    salt, hh = (base64.b64decode(x) for x in hosts[3:].split("|"))
+                    match = _hmac.new(salt, name.encode(), "sha1").digest() == hh
+                except ValueError:
+                    match = False
+            if match and parts[1] == ktype:
+                if parts[2] == b64:
+                    return
+                raise SSHFail("the server's host key changed since you last connected", "hostkey_changed")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as f:
+            f.write(f"{name} {ktype} {b64}\n")
+        self.new_host_key = True
+
+    # -- auth + exec -------------------------------------------------------------
+    def auth_password(self, user, password):
+        s = lambda x: _u32(len(x.encode() if isinstance(x, str) else x)) + (x.encode() if isinstance(x, str) else x)
+        self.send(bytes([5]) + s("ssh-userauth"))
+        while True:
+            p = self.recv()
+            if p[0] == 6:
+                break
+            if p[0] != 7:  # EXT_INFO
+                raise SSHFail("server refused the auth service")
+        self.send(bytes([50]) + s(user) + s("ssh-connection") + s("password") + b"\x00" + s(password))
+        methods = []
+        while True:
+            p = self.recv()
+            if p[0] == 52:
+                return "password"
+            if p[0] == 53:  # banner
+                continue
+            if p[0] == 51:
+                methods = _Reader(p[1:]).str().decode().split(",")
+                break
+            if p[0] == 60:
+                raise SSHFail("the server wants this password changed first; log in once from a computer", "auth")
+        if "keyboard-interactive" not in methods:
+            if "password" not in methods:
+                raise SSHFail(f"this server doesn't allow password login (it allows: {', '.join(methods)})", "auth")
+            raise SSHFail("wrong username or password", "auth")
+        self.send(bytes([50]) + s(user) + s("ssh-connection") + s("keyboard-interactive") + s("") + s(""))
+        for _ in range(6):
+            p = self.recv()
+            if p[0] == 52:
+                return "keyboard-interactive"
+            if p[0] == 53:
+                continue
+            if p[0] == 51:
+                raise SSHFail("wrong username or password", "auth")
+            if p[0] == 60:
+                r = _Reader(p[1:]); r.str(); r.str(); r.str()
+                n = r.u32()
+                prompts = [(r.str().decode(errors="replace"), r.bool()) for _ in range(n)]
+                answers = [password if ("assword" in q or "PIN" in q or not echo) else "" for q, echo in prompts]
+                self.send(bytes([61]) + _u32(len(answers)) + b"".join(s(a) for a in answers))
+        raise SSHFail("login did not complete", "auth")
+
+    def exec(self, command, timeout=20):
+        s = lambda x: _u32(len(x)) + x
+        self.send(bytes([90]) + s(b"session") + _u32(0) + _u32(2 * 1024 * 1024) + _u32(32768))
+        while True:
+            p = self.recv()
+            if p[0] == 91:
+                remote = _Reader(p[1:]); remote.u32(); rchan = remote.u32()
+                break
+            if p[0] == 92:
+                raise SSHFail("server refused to open a session")
+            if p[0] == 80:
+                gr = _Reader(p[1:]); gr.str()
+                if gr.bool():
+                    self.send(bytes([82]))
+        self.send(bytes([98]) + _u32(rchan) + s(b"exec") + b"\x01" + s(command.encode()))
+        out, code = bytearray(), None
+        self.sock.settimeout(timeout)
+        while True:
+            p = self.recv()
+            t = p[0]
+            if t == 94:
+                r = _Reader(p[1:]); r.u32(); out += r.str()
+            elif t == 95:
+                r = _Reader(p[1:]); r.u32(); r.u32(); out += r.str()
+            elif t == 98:
+                r = _Reader(p[1:]); r.u32(); req = r.str(); want = r.bool()
+                if req == b"exit-status":
+                    code = r.u32()
+                if want:
+                    self.send(bytes([100]) + _u32(rchan))
+            elif t == 100:
+                raise SSHFail("server refused to run the command")
+            elif t == 97:
+                break
+            elif t == 80:
+                r = _Reader(p[1:]); r.str()
+                if r.bool():
+                    self.send(bytes([82]))
+        try:
+            self.send(bytes([97]) + _u32(rchan))
+        except OSError:
+            pass
+        return code, bytes(out)
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+
+
+class PasswordSetupJob:
+    """Install this iPhone's key using a password typed into the dashboard.
+
+    Logs in with the built-in Python SSH client (MiniSSH), appends the key to
+    ~/.ssh/authorized_keys, then confirms that a-Shell's own ssh can log in with it.
+    The password is only held in memory for the duration of the login.
+    """
+    kind = "setup"
+    live = False
+
+    def __init__(self, host, password):
+        self.id = secrets.token_hex(4)
+        self.host = host
+        self.command = "install key"
+        self.state = "running"
+        self.buf = bytearray()
+        self.exit = None
+        self.hint_code = None
+        self.installed = False
+        self.verified = None
+        self.started = time.monotonic()
+        self.ended = None
+        self.flavor = _SSH_FLAVOR
+        threading.Thread(target=self._run, args=(password,), daemon=True).start()
+
+    def _say(self, text):
+        self.buf += (text + "\n").encode()
+
+    def _run(self, password):
+        import base64
+        try:
+            pub = ensure_key()
+            port = int(self.host.get("port") or 22)
+            self._say(f"Connecting to {self.host['host']}:{port}…")
+            try:
+                c = MiniSSH(self.host["host"], port)
+            except socket.gaierror:
+                raise SSHFail(f"can't resolve {self.host['host']}", "resolve")
+            except ConnectionRefusedError:
+                raise SSHFail("connection refused (is sshd running on that port?)", "refused")
+            except (socket.timeout, TimeoutError, OSError) as e:
+                raise SSHFail(f"can't reach the server ({e})", "unreachable")
+            try:
+                c.handshake(os.path.join(key_dir(), "known_hosts"))
+                fp = "SHA256:" + base64.b64encode(_hl.sha256(c.host_key_blob).digest()).decode().rstrip("=")
+                ktype = _Reader(c.host_key_blob).str().decode()
+                self._say(f"Server identity: {ktype} {fp}" + ("  (first connection, saved)" if c.new_host_key else "  (matches saved key)"))
+                user = self.host.get("user") or "root"
+                how = c.auth_password(user, password)
+                password = None
+                self._say(f"Logged in as {user} ({how}). Adding this iPhone's key…")
+                code, out = c.exec(install_key_command(pub))
+            finally:
+                c.close()
+            text = out.decode(errors="replace").strip()
+            if text and text != "NETKIT_KEY_INSTALLED":
+                self._say(text.replace("NETKIT_KEY_INSTALLED", "").strip())
+            if code != 0 or "NETKIT_KEY_INSTALLED" not in text:
+                raise SSHFail(f"the server couldn't add the key (exit {code})")
+            self.installed = True
+            self._say("Key added to ~/.ssh/authorized_keys.")
+            self._say("Checking that a-Shell's ssh can now log in without a password…")
+            v = SSHJob(self.host, "echo NETKIT_VERIFY_OK", False)
+            while v.state in ("queued", "running"):
+                time.sleep(0.1)
+            vtext, _ = v._display()
+            self.verified = b"NETKIT_VERIFY_OK" in vtext
+            if self.verified:
+                self._say("Verified: key login works.")
+            else:
+                self._say("The key was added, but a-Shell's ssh couldn't log in with it yet:")
+                self._say(vtext.decode(errors="replace").strip()[-400:] or "(no output)")
+            self.exit = 0
+        except SSHFail as e:
+            self.hint_code = e.hint
+            self._say(f"Failed: {e}")
+            self.exit = 255
+        except Exception as e:
+            log("setup error:", repr(e))
+            self._say(f"Failed: {e}")
+            self.exit = 255
+        finally:
+            password = None
+            self.state = "done"
+            self.ended = time.monotonic()
+
+    def stop(self):
+        pass
+
+    def prompt(self):
+        return None
+
+    def summary(self):
+        return {"id": self.id, "host_id": self.host.get("id"), "kind": self.kind, "state": self.state,
+                "live": False, "command": self.command}
+
+    def snapshot(self, since=0):
+        shown = bytes(self.buf)
+        elapsed = (self.ended or time.monotonic()) - self.started
+        return {"id": self.id, "state": self.state, "exit": self.exit, "live": False, "size": len(shown),
+                "text": shown[since:].decode(errors="replace"), "hint": self.hint_code, "flavor": self.flavor,
+                "seconds": round(elapsed, 1), "can_stop": False, "pipe": False, "stop_method": None,
+                "prompt": None, "kind": "setup", "host_id": self.host.get("id"), "command": self.command,
+                "installed": self.installed, "verified": self.verified}
+
+# ============================================================================
 # Persistence
 # ============================================================================
 DEFAULT_DATA = {
@@ -1484,14 +2031,16 @@ def make_handler(app: App):
                     host = next((x for x in app.data["hosts"] if x["id"] == b.get("id")), None)
                     if not host:
                         return self._send(200, {"error": "unknown host"})
-                    pub = ensure_key()
-                    job = SSHJob(host, install_key_command(pub), False, kind="setup")
+                    if not b.get("password"):
+                        return self._send(200, {"error": "enter the server password"})
+                    job = PasswordSetupJob(host, b["password"])
+                    b["password"] = None
                     app.ssh_jobs[job.id] = job
 
                     def mark_when_done(job=job, hid=host["id"]):
-                        while job.state in ("queued", "running"):
+                        while job.state == "running":
                             time.sleep(0.3)
-                        if b"NETKIT_KEY_INSTALLED" in job.buf:
+                        if job.installed:
                             app.update_data(lambda d: [h.update(key=True) for h in d["hosts"] if h["id"] == hid])
                     threading.Thread(target=mark_when_done, daemon=True).start()
                     return self._send(200, {"job": job.id})
