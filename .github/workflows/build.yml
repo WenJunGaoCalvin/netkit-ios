@@ -33,19 +33,37 @@ jobs:
             .build/SourcePackages
           key: spm-${{ hashFiles('project.yml') }}
 
-      - name: Build for iOS Simulator (no signing)
+      - name: Build for iPhone (unsigned, Release)
         run: |
           set -o pipefail
           xcodebuild \
             -project NetKit.xcodeproj \
             -scheme NetKit \
-            -destination 'generic/platform=iOS Simulator' \
-            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -derivedDataPath build/DD \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -skipPackagePluginValidation \
             -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log
+
+      - name: Package unsigned IPA
+        run: |
+          APP=$(find build/DD/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "App: $APP"
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry NetKit-unsigned.ipa Payload
+          ls -lh NetKit-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetKit-unsigned-ipa
+          path: NetKit-unsigned.ipa
 
       - name: Extract errors
         if: always()
