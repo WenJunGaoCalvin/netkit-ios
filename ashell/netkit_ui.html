@@ -82,6 +82,10 @@ nav button.on{color:var(--teal)} nav button.on .e{filter:none}
 .empty{text-align:center;color:var(--dim);padding:26px 10px}
 .hostcard .row+.row{margin-top:8px}
 .out{background:#05080c;border:1px solid var(--line);border-radius:12px;padding:10px;font-size:12px;white-space:pre;overflow:auto;max-height:46vh;margin-top:10px}
+.out.live{white-space:pre-wrap;word-break:break-all}
+.livechip.on{background:rgba(74,222,128,.16);border-color:rgba(74,222,128,.45);color:var(--green)}
+.dotlive{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:5px;animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.25}}
 .toggle{display:flex;align-items:center;justify-content:space-between;padding:8px 2px}
 .toggle input{width:auto;transform:scale(1.25)}
 </style>
@@ -201,7 +205,7 @@ nav button.on{color:var(--teal)} nav button.on .e{filter:none}
 <!-- SSH -->
 <section id="ssh">
   <div class="row" style="margin-bottom:10px">
-    <div class="grow small dim">Commands run through a-Shell's <span class="mono">ssh</span> using your keys. For an interactive shell, use the a-Shell terminal.</div>
+    <div class="grow small dim">Commands run through a-Shell's <span class="mono">ssh</span> with your keys. Turn on <b>Live</b> to stream output until you tap Stop.</div>
     <button class="btn indigo sm" onclick="editHost()">＋ Host</button>
   </div>
   <div id="h-list"></div>
@@ -233,7 +237,7 @@ nav button.on{color:var(--teal)} nav button.on .e{filter:none}
 <script>
 const TOKEN = "__NETKIT_TOKEN__";
 const state = {net:null, data:null, scanTimer:null, scan:null, sshOnly:false, pingId:null, pingTimer:null,
-  mqttTimer:null, mqttSince:0, mqttFeed:[], mqtt:null, mqttTab:0, out:{}};
+  mqttTimer:null, mqttSince:0, mqttFeed:[], mqtt:null, mqttTab:0, out:{}, live:{}, jobs:{}};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const SERVICES = {22:"ssh",80:"http",443:"https",445:"smb",554:"rtsp",1883:"mqtt",3389:"rdp",5000:"upnp",5900:"vnc",8080:"http-alt",8443:"https-alt",8883:"mqtts",9100:"printer",62078:"apple"};
@@ -448,30 +452,70 @@ function renderHosts(){
         <div class="grow"><div style="font-weight:700">${esc(h.label||h.host)}</div><div class="small dim mono">${esc(h.user?h.user+"@":"")}${esc(h.host)}${h.port&&h.port!=22?":"+h.port:""}</div></div>
         <button class="btn ghost sm" onclick='editHost(${JSON.stringify(h).replace(/'/g,"&#39;")})'>Edit</button>
       </div>
-      <div class="chips" style="margin-top:10px">${snips.map((s,i)=>`<button class="chip" onclick="runSnip('${h.id}',${i})">${esc(s.name)}</button>`).join("")}</div>
+      <div class="chips" style="margin-top:10px">${snips.map((s,i)=>`<button class="chip" onclick="runSnip('${h.id}',${i})">${s.live?'<span class="dotlive" style="animation:none"></span>':''}${esc(s.name)}</button>`).join("")}</div>
       <div class="row"><input id="cmd-${h.id}" class="mono" placeholder="Command" autocapitalize="off" autocorrect="off" spellcheck="false" onkeydown="if(event.key==='Enter')runCmd('${h.id}')">
-        <button class="btn indigo" onclick="runCmd('${h.id}')">Run</button></div>
-      <div class="row" style="margin-top:8px"><button class="btn ghost sm" onclick="copySsh('${h.id}')">Copy ssh command</button><span class="tiny dim grow" id="st-${h.id}"></span></div>
+        <button class="btn indigo" id="run-${h.id}" onclick="runOrStop('${h.id}')">Run</button></div>
+      <div class="row" style="margin-top:8px">
+        <button class="chip livechip ${state.live[h.id]?"on":""}" id="live-${h.id}" onclick="toggleLive('${h.id}')">● Live</button>
+        <button class="btn ghost sm" onclick="copySsh('${h.id}')">Copy ssh</button>
+        <span class="tiny dim grow" id="st-${h.id}" style="text-align:right"></span></div>
       <div id="out-${h.id}"></div>
     </div>`).join("") : `<div class="card empty">No hosts yet. Add one, or save a device from a scan.</div>`;
-  for (const [id, o] of Object.entries(state.out)) showOut(id, o);
+  for (const id of Object.keys(state.jobs)) showJob(id);
   $("sn-list").innerHTML = snips.map((s,i)=>`<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line)">
-      <div class="grow"><div style="font-weight:600">${esc(s.name)}</div><div class="small dim mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s.cmd)}</div></div>
+      <div class="grow"><div style="font-weight:600">${esc(s.name)} ${s.live?'<span class="pill ok">live</span>':''}</div><div class="small dim mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s.cmd)}</div></div>
       <button class="btn ghost sm" onclick="editSnippet(${i})">Edit</button></div>`).join("") || '<div class="dim small">No snippets.</div>';
 }
-function runSnip(id, i){ const s = state.data.snippets[i]; $("cmd-"+id).value = s.cmd; runCmd(id); }
+function toggleLive(id){ state.live[id] = !state.live[id]; $("live-"+id).classList.toggle("on", !!state.live[id]); }
+function runSnip(id, i){
+  const s = state.data.snippets[i];
+  if (isRunning(id)) return toast("Stop the running command first");
+  $("cmd-"+id).value = s.cmd; state.live[id] = !!s.live; $("live-"+id).classList.toggle("on", !!s.live); runCmd(id);
+}
+function isRunning(id){ const j = state.jobs[id]; return j && (j.state==="running"||j.state==="queued"); }
+function runOrStop(id){ isRunning(id) ? stopJob(id) : runCmd(id); }
 async function runCmd(id){
   const cmd = $("cmd-"+id).value.trim(); if (!cmd) return;
-  $("st-"+id).textContent = "Running…"; $("cmd-"+id).blur();
+  if (isRunning(id)) return;
+  $("cmd-"+id).blur();
   try{
-    const r = await api("/api/ssh/run",{id,cmd});
-    state.out[id] = r; showOut(id, r);
-  }catch(e){ state.out[id] = {exit:-1, output:e.message, seconds:0}; showOut(id, state.out[id]); }
+    const r = await api("/api/ssh/start",{id, cmd, live:!!state.live[id]});
+    state.jobs[id] = {job:r.job, since:0, text:"", state:"queued", live:!!state.live[id], exit:null, seconds:0};
+    showJob(id); pollJob(id);
+  }catch(e){ toast(e.message); }
 }
-function showOut(id, r){
-  const st=$("st-"+id), out=$("out-"+id); if (!st||!out) return;
-  st.innerHTML = `<span class="pill ${r.exit===0?"ok":"bad"}">exit ${r.exit}</span> ${r.seconds}s`;
-  out.innerHTML = `<div class="out mono">${esc(r.output || "(no output)")}</div>`;
+async function stopJob(id){
+  const j = state.jobs[id]; if (!j) return;
+  if (j.state==="running" && j.can_stop===false){
+    return toast(`Stop isn't available on this device; it ends after ${Math.round((j.max||60)/60)} min`);
+  }
+  try{ await api("/api/ssh/stop",{job:j.job}); }catch(e){ toast(e.message); }
+}
+async function pollJob(id){
+  const j = state.jobs[id]; if (!j) return;
+  clearTimeout(j.timer);
+  try{
+    const s = await api(`/api/ssh/job?id=${j.job}&since=${j.since}`);
+    j.text = (j.text + s.text).slice(-200000); j.since = s.size;
+    Object.assign(j, {state:s.state, exit:s.exit, seconds:s.seconds, can_stop:s.can_stop, max:s.max});
+    showJob(id, !!s.text);
+    if (s.state==="running"||s.state==="queued") j.timer = setTimeout(()=>pollJob(id), 400);
+  }catch(e){ j.state="done"; j.exit=-1; j.text += "\n"+e.message; showJob(id); }
+}
+function showJob(id, grew){
+  const j = state.jobs[id], st=$("st-"+id), out=$("out-"+id), btn=$("run-"+id); if (!j||!st||!out) return;
+  const running = j.state==="running", queued = j.state==="queued";
+  if (btn){ btn.textContent = (running||queued) ? "Stop" : "Run"; btn.className = "btn " + ((running||queued) ? "red" : "indigo"); }
+  st.innerHTML = queued ? "waiting for another SSH job…"
+    : running ? `<span class="dotlive"></span>${j.live?"live":"running"} · ${j.seconds}s`
+    : j.state==="stopped" ? `<span class="pill">stopped</span> ${j.seconds}s`
+    : `<span class="pill ${j.exit===0?"ok":"bad"}">exit ${j.exit}</span> ${j.seconds}s`;
+  let box = out.querySelector(".out");
+  if (!box){ out.innerHTML = `<div class="out mono ${j.live?"live":""}"></div>`; box = out.querySelector(".out"); }
+  box.classList.toggle("live", j.live);
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.textContent = j.text || (running||queued ? "" : "(no output)");
+  if (grew === undefined || atBottom) box.scrollTop = box.scrollHeight;
 }
 function copySsh(id){
   const h = state.data.hosts.find(x=>x.id===id);
@@ -503,6 +547,7 @@ function editSnippet(i){
     <h3 style="margin:0 0 6px">${i==null?"New snippet":"Edit snippet"}</h3>
     <label class="f">Name</label><input id="sn-name" value="${esc(s.name)}">
     <label class="f">Command</label><textarea id="sn-cmd" class="mono" rows="3" autocapitalize="off" autocorrect="off">${esc(s.cmd)}</textarea>
+    <div class="toggle"><span class="small">Live: stream until Stop (up to 30 min)</span><input type="checkbox" id="sn-live" ${s.live?"checked":""}></div>
     <div class="row" style="margin-top:14px">
       ${i!=null?`<button class="btn red" onclick="saveSnippet(${i},true)">Delete</button>`:""}
       <div class="grow"></div><button class="btn ghost" onclick="closeSheet()">Cancel</button>
@@ -511,7 +556,7 @@ function editSnippet(i){
 async function saveSnippet(i, del){
   const list = state.data.snippets.slice();
   if (del) list.splice(i,1);
-  else { const s={name:$("sn-name").value.trim(), cmd:$("sn-cmd").value.trim()}; if(!s.name||!s.cmd) return toast("Name and command needed"); if (i==null) list.push(s); else list[i]=s; }
+  else { const s={name:$("sn-name").value.trim(), cmd:$("sn-cmd").value.trim(), live:$("sn-live").checked}; if(!s.name||!s.cmd) return toast("Name and command needed"); if (i==null) list.push(s); else list[i]=s; }
   state.data = await api("/api/snippets/save",{snippets:list}); closeSheet(); renderHosts();
 }
 

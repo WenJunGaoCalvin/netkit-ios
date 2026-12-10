@@ -798,43 +798,165 @@ class MQTT:
 
 
 # ============================================================================
-# SSH one-shot commands via a-Shell's own `ssh` (key-based login)
+# SSH jobs via a-Shell's own `ssh` (key-based login), streamed live
 # ============================================================================
-SSH_LOCK = threading.Lock()
+# The remote side runs a small sh wrapper that:
+#   * runs the command in its own process group, line-buffered when stdbuf exists
+#   * kills that group when the session's stdin reports EOF  (our Stop button)
+#   * kills it when the time limit passes
+# The wrapper travels base64-encoded, so the local command line needs only one
+# level of simple quoting whatever the user typed.
+SSH_LOCK = threading.Lock()  # a-Shell runs one foreground command at a time
+
+REMOTE_WRAPPER = r"""rm -f "$0"
+NK_MAX=__MAX__
+NK_WATCH=__WATCH__
+NK_CMD=$(cat <<'__EOF__'
+__CMD__
+__EOF__
+)
+nk_kill() {  # kill a process and all its descendants (no job control needed)
+  for nk_c in $(pgrep -P "$1" 2>/dev/null); do nk_kill "$nk_c"; done
+  kill -TERM "$1" 2>/dev/null
+}
+NK_SB=""
+if command -v stdbuf >/dev/null 2>&1; then NK_SB="stdbuf -oL -eL"; fi
+exec 3<&0
+$NK_SB sh -c "$NK_CMD" </dev/null 2>&1 &
+NK_P=$!
+NK_W=""
+if [ "$NK_WATCH" = 1 ]; then
+  ( read -r _ <&3; nk_kill "$NK_P" ) &
+  NK_W=$!
+fi
+( sleep "$NK_MAX" & wait $!; echo "[netkit] time limit reached (${NK_MAX}s), stopping"; nk_kill "$NK_P" ) &
+NK_T=$!
+exec 3<&-
+wait "$NK_P"
+NK_RC=$?
+[ -n "$NK_W" ] && nk_kill "$NK_W"
+nk_kill "$NK_T"
+exit "$NK_RC"
+"""
 
 
 def _shq(s: str) -> str:
     return "'" + s.replace("'", "'\"'\"'") + "'"
 
 
-def run_ssh(host, command, timeout=30):
-    """Run `command` on host via the a-Shell ssh client. Returns (exit_code, output, seconds)."""
-    if not hasattr(os, "system"):
-        return 127, "os.system is not available in this Python", 0
+def build_ssh_command(host, command, max_seconds, watch, out_path, in_path=None):
+    import base64
+    delim = "NK_EOF_" + secrets.token_hex(4)
+    script = (REMOTE_WRAPPER.replace("__MAX__", str(int(max_seconds)))
+              .replace("__WATCH__", "1" if watch else "0")
+              .replace("__EOF__", delim)
+              .replace("__CMD__", command))
+    b64 = base64.b64encode(script.encode()).decode()
+    remote_tmp = f"/tmp/.netkit_{secrets.token_hex(4)}.sh"
+    remote = f"echo {b64} | base64 -d > {remote_tmp} && exec sh {remote_tmp}"
     target = f"{host['user']}@{host['host']}" if host.get("user") else host["host"]
-    port = int(host.get("port") or 22)
-    out_path = os.path.join(HERE, f".ssh_out_{secrets.token_hex(3)}.txt")
     parts = ["ssh"]
+    port = int(host.get("port") or 22)
     if port != 22:
         parts += ["-p", str(port)]
-    parts += [target, _shq(command)]
-    cmd = " ".join(parts) + f" > {_shq(out_path)} 2>&1"
-    with SSH_LOCK:  # a-Shell runs one foreground command at a time
-        t0 = time.monotonic()
-        rc = os.system(cmd)
-        elapsed = time.monotonic() - t0
-    try:
-        with open(out_path, "r", errors="replace") as f:
-            text = f.read()
-    except OSError:
-        text = ""
-    finally:
+    parts += [target, _shq(remote)]
+    cmd = " ".join(parts)
+    if in_path:
+        cmd += f" < {_shq(in_path)}"
+    return cmd + f" > {_shq(out_path)} 2>&1"
+
+
+class SSHJob:
+    def __init__(self, host, command, live):
+        self.id = secrets.token_hex(4)
+        self.host, self.command, self.live = host, command, bool(live)
+        self.max_seconds = 1800 if self.live else 60
+        self.state = "queued"
+        self.exit = None
+        self.started = None
+        self.ended = None
+        self.cancel = False          # user pressed Stop
+        self.out_path = os.path.join(HERE, f".ssh_out_{self.id}.txt")
+        self.fifo = os.path.join(HERE, f".ssh_in_{self.id}")
+        self.buf = bytearray()
+        self.writer_fd = None
+        self.has_fifo = False
+        threading.Thread(target=self._run, daemon=True).start()
+
+    # -- stdin pipe: Stop closes our end, the remote wrapper sees EOF ----------
+    def _hold_pipe(self):
+        """Keep the FIFO's write end open (retrying until ssh opens the read end)."""
+        while self.state in ("queued", "running") and not self.cancel:
+            try:
+                self.writer_fd = os.open(self.fifo, os.O_WRONLY | os.O_NONBLOCK)
+                return
+            except OSError as e:
+                if e.errno not in (errno.ENXIO, errno.ENOENT):
+                    return
+                time.sleep(0.05)
+
+    def stop(self):
+        self.cancel = True
+        self._close_pipe()
+
+    def _close_pipe(self):
+        fd, self.writer_fd = self.writer_fd, None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def _run(self):
         try:
-            os.remove(out_path)
+            with SSH_LOCK:
+                if self.cancel:
+                    self.state = "stopped"
+                    return
+                self.state = "running"
+                self.started = time.monotonic()
+                try:
+                    os.mkfifo(self.fifo)
+                    self.has_fifo = True
+                    threading.Thread(target=self._hold_pipe, daemon=True).start()
+                except (OSError, AttributeError):
+                    self.has_fifo = False  # no Stop; time limit still applies
+                open(self.out_path, "wb").close()
+                cmd = build_ssh_command(self.host, self.command, self.max_seconds, self.has_fifo,
+                                        self.out_path, self.fifo if self.has_fifo else None)
+                rc = os.system(cmd)
+                self.exit = rc >> 8 if rc and rc > 255 else rc
+        except Exception as e:
+            self.buf += f"\n[netkit] error: {e}\n".encode()
+            self.exit = -1
+        finally:
+            self._drain()
+            self._close_pipe()
+            self.state = "stopped" if self.cancel else "done"
+            self.ended = time.monotonic()
+            for f in (self.out_path, self.fifo):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+
+    def _drain(self):
+        try:
+            with open(self.out_path, "rb") as f:
+                f.seek(len(self.buf))
+                self.buf += f.read()
         except OSError:
             pass
-    code = rc >> 8 if rc and rc > 255 else rc
-    return code, text[-60000:], round(elapsed, 2)
+
+    def snapshot(self, since=0):
+        if self.state == "running":
+            self._drain()
+        elapsed = ((self.ended or time.monotonic()) - self.started) if self.started else 0
+        chunk = bytes(self.buf[since:])
+        return {"id": self.id, "state": self.state, "exit": self.exit, "live": self.live,
+                "size": len(self.buf), "text": chunk.decode(errors="replace"),
+                "seconds": round(elapsed, 1), "can_stop": self.has_fifo or self.state == "queued",
+                "max": self.max_seconds}
 
 
 # ============================================================================
@@ -849,6 +971,8 @@ DEFAULT_DATA = {
         {"name": "Top", "cmd": "top -b -n 1 | head -20"},
         {"name": "Failed services", "cmd": "systemctl --failed --no-legend"},
         {"name": "GPU", "cmd": "nvidia-smi"},
+        {"name": "MQTT live", "cmd": "mosquitto_sub -h localhost -t '#' -v", "live": True},
+        {"name": "Follow logs", "cmd": "journalctl -f -n 20", "live": True},
     ],
     "mqtt": {"host": "", "port": 1883, "username": "", "password": "", "tls": False,
              "insecure": False, "topics": ["#"]},
@@ -883,6 +1007,7 @@ class App:
         self.scanner = Scanner()
         self.mqtt = MQTT()
         self.pings = {}
+        self.ssh_jobs = {}
         self.data = load_data()
         self.dlock = threading.Lock()
 
@@ -946,6 +1071,9 @@ def make_handler(app: App):
                 if u.path == "/api/ping":
                     j = app.pings.get(q.get("id", ""))
                     return self._send(200, j.snapshot() if j else {"error": "no such job"})
+                if u.path == "/api/ssh/job":
+                    j = app.ssh_jobs.get(q.get("id", ""))
+                    return self._send(200, j.snapshot(int(q.get("since", 0))) if j else {"error": "no such job"})
                 if u.path == "/api/mqtt":
                     return self._send(200, app.mqtt.snapshot(int(q.get("since", 0))))
                 self._send(404, {"error": "not found"})
@@ -1018,14 +1146,25 @@ def make_handler(app: App):
                     return self._send(200, app.update_data(
                         lambda d: d.update(hosts=[x for x in d["hosts"] if x["id"] != b["id"]])))
                 if p == "/api/snippets/save":
-                    snips = [{"name": s["name"], "cmd": s["cmd"]} for s in b.get("snippets", []) if s.get("name")]
+                    snips = [{"name": s["name"], "cmd": s["cmd"], "live": bool(s.get("live"))}
+                             for s in b.get("snippets", []) if s.get("name")]
                     return self._send(200, app.update_data(lambda d: d.update(snippets=snips)))
-                if p == "/api/ssh/run":
+                if p == "/api/ssh/start":
                     host = next((x for x in app.data["hosts"] if x["id"] == b.get("id")), None)
                     if not host:
                         return self._send(200, {"error": "unknown host"})
-                    code, out, secs = run_ssh(host, b["cmd"])
-                    return self._send(200, {"exit": code, "output": out, "seconds": secs})
+                    job = SSHJob(host, b["cmd"], b.get("live"))
+                    app.ssh_jobs[job.id] = job
+                    for k in list(app.ssh_jobs)[:-20]:
+                        app.ssh_jobs.pop(k, None)
+                    return self._send(200, {"job": job.id})
+                if p == "/api/ssh/stop":
+                    j = app.ssh_jobs.get(b.get("job", ""))
+                    if j:
+                        j.stop()
+                        if j.state == "queued":
+                            j.state = "stopped"
+                    return self._send(200, {"ok": True})
                 self._send(404, {"error": "not found"})
             except Exception as e:
                 log("POST error", u.path, repr(e))
@@ -1055,6 +1194,12 @@ def main():
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
 
+    for f in os.listdir(HERE):  # leftovers from a previous crash
+        if f.startswith((".ssh_out_", ".ssh_in_")):
+            try:
+                os.remove(os.path.join(HERE, f))
+            except OSError:
+                pass
     app = App()
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(app))
     srv.daemon_threads = True

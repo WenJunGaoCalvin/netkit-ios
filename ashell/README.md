@@ -8,7 +8,7 @@ NetKit runs inside the free **a-Shell** app, so there's nothing to sideload, not
 | **Scan** | Ping sweep and TCP probes of the subnet you're on, with names via mDNS/reverse DNS. Tap a device to ping it, probe 30 ports, save it as an SSH host, or use it as your MQTT broker |
 | **Ping** | ICMP ×4, ×20 or continuous; TCP 22, 80, 443, 1883 or a custom port. Shows min, avg, max, jitter and loss |
 | **MQTT** | Connect (with TLS and auth), subscribe with wildcards, view the latest value per topic or a live feed, filter, pause and publish |
-| **SSH** | Saved hosts with one-tap snippets (uptime, disk, GPU…) and a command box. Output appears on the page |
+| **SSH** | Saved hosts with one-tap snippets and a command box. Output **streams live**. Turn on **Live** for long-running commands (`mosquitto_sub`, `tail -f`, `journalctl -f`) and tap **Stop** to end them |
 
 It uses the Python standard library only, with no `pip install` needed.
 
@@ -52,7 +52,12 @@ ssh-copy-id user@192.168.1.20  # once per server
 ssh user@192.168.1.20          # connect once to accept the host key, then exit
 ```
 
-After that, the SSH tab runs commands with no prompts. For an interactive session (vim, htop, tmux), use `ssh user@host` in the a-Shell terminal. **Copy ssh command** on each host card puts that command on your clipboard.
+After that, the SSH tab runs commands with no prompts.
+
+**Live mode:**
+- A normal **Run** stops after 60 seconds, so a command that never ends can't hang the tab. Turn on **Live** (or use a snippet marked live, such as *MQTT live* or *Follow logs*) to stream for up to 30 minutes. **Stop** kills the remote command and everything it started.
+- Output is line-buffered on the server when `stdbuf` is installed (most Linux distributions), so each line appears as it's printed.
+- Only one SSH command runs at a time, because a-Shell runs one command at a time. Others wait their turn, shown as *waiting for another SSH job*. For an interactive session (vim, htop, tmux), use `ssh user@host` in the a-Shell terminal. **Copy ssh command** on each host card puts that command on your clipboard.
 
 ## Notes and limits
 
