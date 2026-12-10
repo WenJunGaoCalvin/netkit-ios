@@ -359,7 +359,24 @@ function renderPingChips(){
   $("p-chips").innerHTML = [...new Set(t)].map(x=>`<button class="chip mono" onclick="$('p-host').value='${esc(x)}'">${esc(x)}</button>`).join("");
 }
 function quickPing(host, mode, port, count){ if(!host) return toast("No router detected"); go("ping"); $("p-host").value=host; ping(mode,port,count); }
-function customTcp(){ const p = prompt("TCP port", "8080"); if (p && +p>0 && +p<65536) ping("tcp", +p, 4); }
+function customTcp(){
+  // Uses an in-page sheet: a-Shell's browser handles prompt() specially.
+  openSheet("custom", `
+    <h3 style="margin:0 0 6px">TCP port test</h3>
+    <label class="f">Port</label>
+    <input id="tcp-port" type="number" inputmode="numeric" value="${esc(localStorage.getItem("tcpPort")||"8080")}"
+      onkeydown="if(event.key==='Enter')runCustomTcp()">
+    <div class="row" style="margin-top:14px"><div class="grow"></div>
+      <button class="btn ghost" onclick="closeSheet()">Cancel</button>
+      <button class="btn" onclick="runCustomTcp()">Test ×4</button></div>`);
+  setTimeout(()=>{ const el=$("tcp-port"); el && el.select(); }, 300);
+}
+function runCustomTcp(){
+  const p = +$("tcp-port").value;
+  if (!(p>0 && p<65536)) return toast("Enter a port between 1 and 65535");
+  try{ localStorage.setItem("tcpPort", String(p)); }catch(e){}
+  closeSheet(); ping("tcp", p, 4);
+}
 async function ping(mode, port, count){
   const host = $("p-host").value.trim(); if (!host) return toast("Enter a host first");
   $("p-host").blur();
@@ -613,7 +630,22 @@ function renderKeyCard(){
     + `<div class="tiny dim" style="margin-top:8px">Stored in <span class="mono">${esc(k.dir)}</span>, where a-Shell's ssh looks for keys. Paste the public key anywhere else that asks for one, such as GitHub or a router.</div>`;
 }
 async function genKey(){ try{ state.keys = await api("/api/keys/generate",{}); renderKeyCard(); toast("Key created"); }catch(e){ toast(e.message); } }
-function copyText(t){ navigator.clipboard && navigator.clipboard.writeText(t).then(()=>toast("Copied"), ()=>prompt("Copy this:", t)); }
+function copyText(t, msg){
+  const done = () => toast(msg || "Copied");
+  const fallback = () => {
+    const ta = document.createElement("textarea");
+    ta.value = t; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
+    let ok = false; try{ ok = document.execCommand("copy"); }catch(e){}
+    ta.remove();
+    ok ? done() : openSheet("custom", `<h3 style="margin:0 0 6px">Copy</h3>
+      <div class="small dim">Copying isn't allowed here. Long-press the text to select and copy it:</div>
+      <textarea class="mono" rows="4" readonly style="margin-top:8px">${esc(t)}</textarea>
+      <div class="row" style="margin-top:12px"><div class="grow"></div><button class="btn ghost" onclick="closeSheet()">Done</button></div>`);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, fallback);
+  else fallback();
+}
 async function restoreJobs(){
   // The page reloads when you come back from the a-Shell terminal: pick up running jobs again.
   try{
@@ -630,7 +662,7 @@ async function restoreJobs(){
 function copySsh(id){
   const h = state.data.hosts.find(x=>x.id===id);
   const c = `ssh ${h.port&&h.port!=22?"-p "+h.port+" ":""}${h.user?h.user+"@":""}${h.host}`;
-  navigator.clipboard && navigator.clipboard.writeText(c).then(()=>toast("Copied — paste it in the a-Shell terminal"), ()=>prompt("Copy this:", c));
+  copyText(c, "Copied. Paste it in the a-Shell terminal");
 }
 function editHost(h){
   h = h || {};
@@ -641,7 +673,7 @@ function editHost(h){
     <div class="grid2"><div><label class="f">User</label><input id="e-user" class="mono" value="${esc(h.user||"")}" autocapitalize="off" autocorrect="off"></div>
     <div><label class="f">Port</label><input id="e-port" type="number" value="${h.port||22}"></div></div>
     <div class="row" style="margin-top:14px">
-      ${h.id?`<button class="btn red" onclick="delHost('${h.id}')">Delete</button>`:""}
+      ${h.id?`<button class="btn red" id="del-host" onclick="delHost('${h.id}')">Delete</button>`:""}
       <div class="grow"></div><button class="btn ghost" onclick="closeSheet()">Cancel</button>
       <button class="btn indigo" onclick="saveHost('${h.id||""}')">Save</button></div>`);
 }
@@ -650,7 +682,17 @@ async function saveHost(id){
   if (!h.host) return toast("Host is required");
   try{ state.data = await api("/api/hosts/save", h); closeSheet(); go("ssh"); }catch(e){ toast(e.message); }
 }
-async function delHost(id){ if (!confirm("Delete this host?")) return; state.data = await api("/api/hosts/delete",{id}); closeSheet(); renderHosts(); }
+async function delHost(id){
+  // Two taps instead of confirm(): a-Shell's browser shows confirm() with only a Cancel button.
+  const btn = $("del-host");
+  if (btn && !btn.dataset.armed){
+    btn.dataset.armed = "1"; btn.textContent = "Tap again to delete";
+    clearTimeout(btn._t); btn._t = setTimeout(()=>{ btn.dataset.armed = ""; btn.textContent = "Delete"; }, 3000);
+    return;
+  }
+  try{ state.data = await api("/api/hosts/delete",{id}); delete state.jobs[id]; closeSheet(); renderHosts(); toast("Host deleted"); }
+  catch(e){ toast(e.message); }
+}
 function editSnippet(i){
   const s = i==null ? {name:"",cmd:""} : state.data.snippets[i];
   openSheet("custom", `
@@ -659,9 +701,18 @@ function editSnippet(i){
     <label class="f">Command</label><textarea id="sn-cmd" class="mono" rows="3" autocapitalize="off" autocorrect="off">${esc(s.cmd)}</textarea>
     <div class="toggle"><span class="small">Live: stream until Stop (up to 30 min)</span><input type="checkbox" id="sn-live" ${s.live?"checked":""}></div>
     <div class="row" style="margin-top:14px">
-      ${i!=null?`<button class="btn red" onclick="saveSnippet(${i},true)">Delete</button>`:""}
+      ${i!=null?`<button class="btn red" id="del-snip" onclick="delSnippet(${i})">Delete</button>`:""}
       <div class="grow"></div><button class="btn ghost" onclick="closeSheet()">Cancel</button>
       <button class="btn indigo" onclick="saveSnippet(${i==null?"null":i})">Save</button></div>`);
+}
+function delSnippet(i){
+  const btn = $("del-snip");
+  if (btn && !btn.dataset.armed){
+    btn.dataset.armed = "1"; btn.textContent = "Tap again to delete";
+    clearTimeout(btn._t); btn._t = setTimeout(()=>{ btn.dataset.armed = ""; btn.textContent = "Delete"; }, 3000);
+    return;
+  }
+  saveSnippet(i, true);
 }
 async function saveSnippet(i, del){
   const list = state.data.snippets.slice();
