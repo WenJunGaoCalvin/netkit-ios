@@ -31,7 +31,9 @@ To update later, run the two `curl` lines again.
 ```sh
 cd ~/Documents/netkit && python3 netkit.py
 ```
-The dashboard opens inside a-Shell. To switch back to the terminal, use the browser's close or back control. To stop NetKit, press Ctrl-C in the terminal.
+The dashboard opens inside a-Shell. To stop NetKit, tap **⏻** (top right) or **Quit NetKit** at the bottom of Home, then tap again to confirm. Quitting stops running SSH commands on the servers and disconnects MQTT. Then tap the **terminal icon** at the top left to return to a-Shell.
+
+Starting NetKit while it's already running (for example, from the shortcut) just reopens the dashboard.
 
 **Keep a-Shell in the foreground.** iOS suspends apps in the background, so the dashboard pauses if you switch apps and resumes when you return.
 

@@ -97,6 +97,7 @@ nav button.on{color:var(--teal)} nav button.on .e{filter:none}
 <header>
   <h1 id="title">NetKit</h1>
   <span id="netpill" class="pill mono">…</span>
+  <button id="quit-btn" class="btn ghost sm" onclick="quitApp()" title="Quit NetKit" style="padding:6px 10px">⏻</button>
 </header>
 
 <main>
@@ -126,6 +127,7 @@ nav button.on{color:var(--teal)} nav button.on .e{filter:none}
     <button class="tool" style="min-height:auto" onclick="quickPing('google.com','tcp',443,10)"><b>🌐 Internet</b><span class="mono">TCP 443 google.com</span></button>
   </div>
   <p class="tiny dim" style="margin:14px 4px">Runs on this iPhone, on whatever network it's joined. Keep a-Shell in the foreground while you use it.</p>
+  <button class="btn ghost" id="quit-home" style="width:100%;margin-bottom:12px" onclick="quitApp('quit-home')">⏻ Quit NetKit</button>
 </section>
 
 <!-- SCAN -->
@@ -243,12 +245,29 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const SERVICES = {22:"ssh",80:"http",443:"https",445:"smb",554:"rtsp",1883:"mqtt",3389:"rdp",5000:"upnp",5900:"vnc",8080:"http-alt",8443:"https-alt",8883:"mqtts",9100:"printer",62078:"apple"};
 
 async function api(path, body){
+  if (state.stopped) throw new Error("NetKit is stopped");
   const opt = {headers:{"X-Token":TOKEN}};
   if (body !== undefined){ opt.method="POST"; opt.headers["Content-Type"]="application/json"; opt.body=JSON.stringify(body); }
   const r = await fetch(path, opt);
   const j = await r.json();
   if (j && j.error) throw new Error(j.error);
   return j;
+}
+async function quitApp(btnId){
+  const btn = $(btnId || "quit-btn");
+  if (btn && !btn.dataset.armed){
+    btn.dataset.armed = "1"; const old = btn.textContent; btn.textContent = btnId ? "Tap again to quit" : "Quit?";
+    btn.classList.add("red");
+    clearTimeout(btn._t); btn._t = setTimeout(()=>{ btn.dataset.armed = ""; btn.textContent = old; btn.classList.remove("red"); }, 3000);
+    return;
+  }
+  try{ await api("/api/quit",{}); }catch(e){}
+  for (const t of [state.scanTimer, state.pingTimer, state.mqttTimer]) clearTimeout(t);
+  for (const j of Object.values(state.jobs)) clearTimeout(j.timer);
+  state.stopped = true;
+  document.body.innerHTML = `<div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:30px;text-align:center;gap:14px">
+    <div style="font-size:44px">⏻</div><h2 style="text-transform:none;letter-spacing:0;color:var(--text);font-size:22px;margin:0">NetKit stopped</h2>
+    <div class="dim">Tap the <b>terminal icon</b> at the top left to return to a-Shell.<br>Start NetKit again from your shortcut.</div></div>`;
 }
 function toast(t){ const el=$("toast"); el.textContent=t; el.classList.add("on"); clearTimeout(el._t); el._t=setTimeout(()=>el.classList.remove("on"),2200); }
 

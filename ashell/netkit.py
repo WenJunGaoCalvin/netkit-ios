@@ -1867,8 +1867,23 @@ class App:
         self.mqtt = MQTT()
         self.pings = {}
         self.ssh_jobs = {}
+        self.quit_event = threading.Event()
         self.data = load_data()
         self.dlock = threading.Lock()
+
+    def shutdown(self):
+        """Stop running SSH jobs and MQTT, then let main() exit."""
+        for j in list(self.ssh_jobs.values()):
+            if j.state in ("queued", "running"):
+                j.stop()
+        end = time.monotonic() + 5
+        while time.monotonic() < end and any(j.state in ("queued", "running") for j in self.ssh_jobs.values()):
+            time.sleep(0.1)
+        self.scanner.stop()
+        for pj in self.pings.values():
+            pj.cancel = True
+        self.mqtt.disconnect()
+        self.quit_event.set()
 
     def update_data(self, fn):
         with self.dlock:
@@ -1951,6 +1966,10 @@ def make_handler(app: App):
             try:
                 b = self._body()
                 p = u.path
+                if p == "/api/quit":
+                    self._send(200, {"ok": True})
+                    threading.Thread(target=app.shutdown, daemon=True).start()
+                    return
                 if p == "/api/scan/start":
                     app.scanner.start(); return self._send(200, {"ok": True})
                 if p == "/api/scan/stop":
@@ -2091,24 +2110,44 @@ def main():
                 os.remove(os.path.join(HERE, f))
             except OSError:
                 pass
-    app = App()
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(app))
-    srv.daemon_threads = True
     url = f"http://127.0.0.1:{args.port}/"
+    app = App()
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(app))
+    except OSError as e:
+        if e.errno != errno.EADDRINUSE:
+            raise
+        # Probably NetKit is already running (e.g. started again from the shortcut).
+        try:
+            import urllib.request
+            page = urllib.request.urlopen(url, timeout=2).read()
+        except Exception:
+            page = b""
+        if b"__NETKIT_TOKEN__" in page or b"const TOKEN" in page:
+            log(f"NetKit is already running at {url}; opening it.")
+            if not args.no_browser:
+                open_browser(url)
+            return
+        log(f"Port {args.port} is in use by another app. Try: python3 netkit.py --port 8766")
+        return
+    srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     net = primary_network()
     log(f"NetKit running at {url}")
     log("Network:", f"{net['ip']} ({net['cidr']}) on {net['name']}" if net else "none")
-    log("Keep a-Shell open while using the dashboard. Ctrl-C to stop.")
+    log("Keep a-Shell open while using the dashboard. Stop it with the Quit button (or Ctrl-C).")
     if not args.no_browser:
         open_browser(url)
     try:
-        while True:
-            time.sleep(1)
+        while not app.quit_event.wait(1):
+            pass
+        time.sleep(0.3)  # let the Quit response reach the page
+        log("NetKit stopped.")
     except KeyboardInterrupt:
         log("stopping")
-        app.mqtt.disconnect()
-        srv.shutdown()
+        app.shutdown()
+    srv.shutdown()
+    srv.server_close()
 
 
 if __name__ == "__main__":
