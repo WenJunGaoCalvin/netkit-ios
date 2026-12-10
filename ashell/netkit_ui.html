@@ -480,15 +480,13 @@ async function runCmd(id){
   $("cmd-"+id).blur();
   try{
     const r = await api("/api/ssh/start",{id, cmd, live:!!state.live[id]});
-    state.jobs[id] = {job:r.job, since:0, text:"", state:"queued", live:!!state.live[id], exit:null, seconds:0};
+    state.jobs[id] = {job:r.job, since:0, text:"", state:"queued", live:!!state.live[id], exit:null, seconds:0, stopping:false};
     showJob(id); pollJob(id);
   }catch(e){ toast(e.message); }
 }
 async function stopJob(id){
-  const j = state.jobs[id]; if (!j) return;
-  if (j.state==="running" && j.can_stop===false){
-    return toast(`Stop isn't available on this device; it ends after ${Math.round((j.max||60)/60)} min`);
-  }
+  const j = state.jobs[id]; if (!j || j.stopping) return;
+  j.stopping = true; showJob(id);
   try{ await api("/api/ssh/stop",{job:j.job}); }catch(e){ toast(e.message); }
 }
 async function pollJob(id){
@@ -505,8 +503,9 @@ async function pollJob(id){
 function showJob(id, grew){
   const j = state.jobs[id], st=$("st-"+id), out=$("out-"+id), btn=$("run-"+id); if (!j||!st||!out) return;
   const running = j.state==="running", queued = j.state==="queued";
-  if (btn){ btn.textContent = (running||queued) ? "Stop" : "Run"; btn.className = "btn " + ((running||queued) ? "red" : "indigo"); }
+  if (btn){ btn.textContent = (running||queued) ? (j.stopping ? "Stopping…" : "Stop") : "Run"; btn.className = "btn " + ((running||queued) ? "red" : "indigo"); btn.disabled = !!(j.stopping && (running||queued)); }
   st.innerHTML = queued ? "waiting for another SSH job…"
+    : running && j.stopping ? "stopping…"
     : running ? `<span class="dotlive"></span>${j.live?"live":"running"} · ${j.seconds}s`
     : j.state==="stopped" ? `<span class="pill">stopped</span> ${j.seconds}s`
     : `<span class="pill ${j.exit===0?"ok":"bad"}">exit ${j.exit}</span> ${j.seconds}s`;
@@ -514,7 +513,8 @@ function showJob(id, grew){
   if (!box){ out.innerHTML = `<div class="out mono ${j.live?"live":""}"></div>`; box = out.querySelector(".out"); }
   box.classList.toggle("live", j.live);
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  box.textContent = j.text || (running||queued ? "" : "(no output)");
+  box.textContent = j.text || (queued ? "Queued…" : running ? "Waiting for output… (running, nothing printed yet)" : "(no output)");
+  box.style.color = j.text ? "" : "var(--dim)";
   if (grew === undefined || atBottom) box.scrollTop = box.scrollHeight;
 }
 function copySsh(id){

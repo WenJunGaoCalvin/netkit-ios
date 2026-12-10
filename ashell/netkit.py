@@ -831,6 +831,7 @@ if [ "$NK_WATCH" = 1 ]; then
 fi
 ( sleep "$NK_MAX" & wait $!; echo "[netkit] time limit reached (${NK_MAX}s), stopping"; nk_kill "$NK_P" ) &
 NK_T=$!
+trap 'nk_kill "$NK_P"; [ -n "$NK_W" ] && nk_kill "$NK_W"; nk_kill "$NK_T"; exit 143' TERM HUP INT
 exec 3<&-
 wait "$NK_P"
 NK_RC=$?
@@ -844,7 +845,7 @@ def _shq(s: str) -> str:
     return "'" + s.replace("'", "'\"'\"'") + "'"
 
 
-def build_ssh_command(host, command, max_seconds, watch, out_path, in_path=None):
+def build_ssh_command(host, command, max_seconds, watch, out_path, in_path=None, job_id=None):
     import base64
     delim = "NK_EOF_" + secrets.token_hex(4)
     script = (REMOTE_WRAPPER.replace("__MAX__", str(int(max_seconds)))
@@ -852,7 +853,7 @@ def build_ssh_command(host, command, max_seconds, watch, out_path, in_path=None)
               .replace("__EOF__", delim)
               .replace("__CMD__", command))
     b64 = base64.b64encode(script.encode()).decode()
-    remote_tmp = f"/tmp/.netkit_{secrets.token_hex(4)}.sh"
+    remote_tmp = f"/tmp/.netkit_{job_id or secrets.token_hex(4)}.sh"
     remote = f"echo {b64} | base64 -d > {remote_tmp} && exec sh {remote_tmp}"
     target = f"{host['user']}@{host['host']}" if host.get("user") else host["host"]
     parts = ["ssh"]
@@ -864,6 +865,12 @@ def build_ssh_command(host, command, max_seconds, watch, out_path, in_path=None)
     if in_path:
         cmd += f" < {_shq(in_path)}"
     return cmd + f" > {_shq(out_path)} 2>&1"
+
+
+def _ssh_prefix(host):
+    target = f"{host['user']}@{host['host']}" if host.get("user") else host["host"]
+    port = int(host.get("port") or 22)
+    return "ssh " + (f"-p {port} " if port != 22 else "") + target
 
 
 class SSHJob:
@@ -881,6 +888,7 @@ class SSHJob:
         self.buf = bytearray()
         self.writer_fd = None
         self.has_fifo = False
+        self.stop_method = "pipe"
         threading.Thread(target=self._run, daemon=True).start()
 
     # -- stdin pipe: Stop closes our end, the remote wrapper sees EOF ----------
@@ -896,7 +904,39 @@ class SSHJob:
                 time.sleep(0.05)
 
     def stop(self):
+        """Stop a running job.
+
+        1. Send a newline down the stdin pipe. The remote wrapper's `read` returns and
+           kills the command. (a-Shell's libssh2 client forwards data but ignores a bare
+           pipe hang-up, so closing alone is not enough.)
+        2. If it is still running 3 s later, open a second SSH session and kill the
+           wrapper by its job id; its TERM trap tears down the whole process tree.
+        """
+        if self.cancel:
+            return
         self.cancel = True
+        if self.writer_fd is not None:
+            try:
+                os.write(self.writer_fd, b"\n")
+            except OSError:
+                pass
+        threading.Thread(target=self._stop_watchdog, daemon=True).start()
+
+    def _stop_watchdog(self):
+        end = time.monotonic() + 3
+        while time.monotonic() < end:
+            if self.state not in ("queued", "running"):
+                return
+            time.sleep(0.1)
+        if self.state != "running":
+            return
+        self.stop_method = "remote kill"
+        pattern = "[.]netkit_" + self.id + "[.]sh"  # brackets stop pkill matching its own shell
+        cmd = f"{_ssh_prefix(self.host)} {_shq('pkill -TERM -f ' + pattern)} > /dev/null 2>&1"
+        try:
+            os.system(cmd)
+        except Exception as e:
+            log("fallback stop failed:", e)
         self._close_pipe()
 
     def _close_pipe(self):
@@ -923,7 +963,7 @@ class SSHJob:
                     self.has_fifo = False  # no Stop; time limit still applies
                 open(self.out_path, "wb").close()
                 cmd = build_ssh_command(self.host, self.command, self.max_seconds, self.has_fifo,
-                                        self.out_path, self.fifo if self.has_fifo else None)
+                                        self.out_path, self.fifo if self.has_fifo else None, self.id)
                 rc = os.system(cmd)
                 self.exit = rc >> 8 if rc and rc > 255 else rc
         except Exception as e:
@@ -955,7 +995,8 @@ class SSHJob:
         chunk = bytes(self.buf[since:])
         return {"id": self.id, "state": self.state, "exit": self.exit, "live": self.live,
                 "size": len(self.buf), "text": chunk.decode(errors="replace"),
-                "seconds": round(elapsed, 1), "can_stop": self.has_fifo or self.state == "queued",
+                "seconds": round(elapsed, 1), "can_stop": True, "pipe": self.writer_fd is not None,
+                "stop_method": self.stop_method,
                 "max": self.max_seconds}
 
 
