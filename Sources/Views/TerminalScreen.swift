@@ -47,7 +47,7 @@ struct TerminalScreen: View {
                 .id(session.id)
                 .ignoresSafeArea(.keyboard)
         }
-        .background(Color(TerminalTheme.ui(TerminalTheme.named(themeName).background)))
+        .background(SwiftUI.Color(TerminalTheme.ui(TerminalTheme.named(themeName).background)))
         .sheet(isPresented: $showSnippets) { snippetSheet }
         .onChange(of: fontSize) { _, v in sessions.applyAppearance(fontSize: v, theme: .named(themeName)) }
         .onChange(of: themeName) { _, v in sessions.applyAppearance(fontSize: fontSize, theme: .named(v)) }
@@ -77,7 +77,7 @@ struct TerminalScreen: View {
                     }
                     if sessions.sessions.count > 1 {
                         Text("\(sessions.sessions.count)").font(.caption2.bold())
-                            .padding(.horizontal, 5).background(Color.secondary.opacity(0.3), in: Capsule())
+                            .padding(.horizontal, 5).background(SwiftUI.Color.secondary.opacity(0.3), in: Capsule())
                     }
                 }
             }
@@ -113,7 +113,7 @@ struct TerminalScreen: View {
         .background(.ultraThinMaterial)
     }
 
-    private var stateColor: Color {
+    private var stateColor: SwiftUI.Color {
         switch session.state {
         case .connecting: return .yellow
         case .connected: return .green
