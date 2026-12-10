@@ -39,7 +39,6 @@ jobs:
           xcodebuild \
             -project NetKit.xcodeproj \
             -scheme NetKit \
-            -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             -configuration Debug \
             -clonedSourcePackagesDirPath .build/SourcePackages \
