@@ -873,9 +873,19 @@ def _ssh_prefix(host):
     return "ssh " + (f"-p {port} " if port != 22 else "") + target
 
 
+AUTH_PROMPTS = [  # messages a-Shell's ssh prints just before waiting on the terminal
+    ("Trying with key + passphrase", "key_passphrase"),
+    ("Please enter another passphrase", "key_passphrase"),
+    ("Trying password authentication", "password"),
+]
+AUTH_NOISE = ("Authentication with", "Key authentification failed", "Trying ", "Please enter",
+              "No keys found", "Permanently added", "The authenticity of host")
+
+
 class SSHJob:
-    def __init__(self, host, command, live):
+    def __init__(self, host, command, live, kind="cmd"):
         self.id = secrets.token_hex(4)
+        self.kind = kind
         self.host, self.command, self.live = host, command, bool(live)
         self.max_seconds = 1800 if self.live else 60
         self.state = "queued"
@@ -928,7 +938,7 @@ class SSHJob:
             if self.state not in ("queued", "running"):
                 return
             time.sleep(0.1)
-        if self.state != "running":
+        if self.state != "running" or self.prompt():
             return
         self.stop_method = "remote kill"
         pattern = "[.]netkit_" + self.id + "[.]sh"  # brackets stop pkill matching its own shell
@@ -988,6 +998,25 @@ class SSHJob:
         except OSError:
             pass
 
+    def prompt(self):
+        """'password' / 'key_passphrase' while a-Shell's ssh waits on its terminal, else None."""
+        if self.state != "running":
+            return None
+        text = self.buf.decode(errors="replace")
+        last, kind = -1, None
+        for marker, k in AUTH_PROMPTS:
+            i = text.rfind(marker)
+            if i > last:
+                last, kind = i, k
+        if last < 0:
+            return None
+        after = [ln for ln in text[last:].splitlines()[1:] if ln.strip() and not ln.startswith(AUTH_NOISE)]
+        return None if after else kind
+
+    def summary(self):
+        return {"id": self.id, "host_id": self.host.get("id"), "kind": self.kind, "state": self.state,
+                "live": self.live, "command": self.command}
+
     def snapshot(self, since=0):
         if self.state == "running":
             self._drain()
@@ -996,8 +1025,139 @@ class SSHJob:
         return {"id": self.id, "state": self.state, "exit": self.exit, "live": self.live,
                 "size": len(self.buf), "text": chunk.decode(errors="replace"),
                 "seconds": round(elapsed, 1), "can_stop": True, "pipe": self.writer_fd is not None,
-                "stop_method": self.stop_method,
+                "stop_method": self.stop_method, "prompt": self.prompt(), "kind": self.kind,
+                "host_id": self.host.get("id"), "command": self.command,
+                "installed": self.kind == "setup" and b"NETKIT_KEY_INSTALLED" in self.buf,
                 "max": self.max_seconds}
+
+
+
+# ============================================================================
+# SSH keys: generated in pure Python (ed25519, OpenSSH format) and stored where
+# a-Shell's ssh looks for them: $SSH_HOME/.ssh or ~/Documents/.ssh
+# ============================================================================
+def key_dir():
+    base = os.environ.get("NETKIT_SSH_DIR")
+    if base:
+        return base
+    home = os.environ.get("SSH_HOME") or os.path.join(os.path.expanduser("~"), "Documents")
+    return os.path.join(home, ".ssh")
+
+
+_P = 2 ** 255 - 19
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+_I = pow(2, (_P - 1) // 4, _P)
+
+
+def _xrecover(y):
+    x2 = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P)
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P:
+        x = x * _I % _P
+    return _P - x if x & 1 else x
+
+
+_BY = 4 * pow(5, _P - 2, _P) % _P
+_BX = _xrecover(_BY)
+_B = (_BX, _BY, 1, _BX * _BY % _P)
+
+
+def _ed_add(P, Q):
+    x1, y1, z1, t1 = P
+    x2, y2, z2, t2 = Q
+    a = (y1 - x1) * (y2 - x2) % _P
+    b = (y1 + x1) * (y2 + x2) % _P
+    c = t1 * 2 * _D * t2 % _P
+    d = z1 * 2 * z2 % _P
+    e, f, g, h = b - a, d - c, d + c, b + a
+    return (e * f % _P, g * h % _P, f * g % _P, e * h % _P)
+
+
+def ed25519_public_key(seed: bytes) -> bytes:
+    import hashlib
+    h = hashlib.sha512(seed).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    Q, R = (0, 1, 1, 0), _B
+    while a:
+        if a & 1:
+            Q = _ed_add(Q, R)
+        R = _ed_add(R, R)
+        a >>= 1
+    zi = pow(Q[2], _P - 2, _P)
+    x, y = Q[0] * zi % _P, Q[1] * zi % _P
+    return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+
+def _sshstr(b):
+    b = b.encode() if isinstance(b, str) else b
+    return struct.pack("!I", len(b)) + b
+
+
+def generate_ed25519(path, comment):
+    """Write an unencrypted OpenSSH ed25519 key pair (path, path.pub)."""
+    import base64
+    seed = secrets.token_bytes(32)
+    pub = ed25519_public_key(seed)
+    pub_blob = _sshstr("ssh-ed25519") + _sshstr(pub)
+    check = secrets.token_bytes(4)
+    priv = check + check + _sshstr("ssh-ed25519") + _sshstr(pub) + _sshstr(seed + pub) + _sshstr(comment)
+    pad = 1
+    while len(priv) % 8:
+        priv += bytes([pad]); pad += 1
+    blob = (b"openssh-key-v1\0" + _sshstr("none") + _sshstr("none") + _sshstr(b"")
+            + struct.pack("!I", 1) + _sshstr(pub_blob) + _sshstr(priv))
+    b64 = base64.b64encode(blob).decode()
+    pem = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "\n".join(b64[i:i + 70] for i in range(0, len(b64), 70)) \
+          + "\n-----END OPENSSH PRIVATE KEY-----\n"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(pem)
+    with open(path + ".pub", "w") as f:
+        f.write(f"ssh-ed25519 {base64.b64encode(pub_blob).decode()} {comment}\n")
+
+
+def list_keys():
+    import base64, hashlib
+    d = key_dir()
+    out = []
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        names = []
+    for n in names:
+        if not n.endswith(".pub") or not os.path.exists(os.path.join(d, n[:-4])):
+            continue
+        try:
+            line = open(os.path.join(d, n)).read().strip()
+            parts = line.split()
+            fp = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(parts[1])).digest()).decode().rstrip("=")
+            out.append({"name": n[:-4], "type": parts[0], "comment": " ".join(parts[2:]), "pub": line, "fingerprint": fp})
+        except (OSError, IndexError, ValueError):
+            continue
+    return {"dir": d, "keys": out}
+
+
+def ensure_key():
+    """Return the public key line to install, creating id_ed25519 if no key pair exists."""
+    k = list_keys()["keys"]
+    if not k:
+        path = os.path.join(key_dir(), "id_ed25519")
+        if os.path.exists(path):  # private key without .pub: don't clobber it
+            path = os.path.join(key_dir(), "id_ed25519_netkit")
+        generate_ed25519(path, "netkit@iphone")
+        k = list_keys()["keys"]
+    pref = [x for x in k if x["type"] == "ssh-ed25519"] or k
+    return pref[0]["pub"]
+
+
+def install_key_command(pub_line):
+    # pub_line is "type base64 comment": no single quotes, safe to embed
+    return ("umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && "
+            f"(grep -qxF '{pub_line}' ~/.ssh/authorized_keys || echo '{pub_line}' >> ~/.ssh/authorized_keys) && "
+            "echo NETKIT_KEY_INSTALLED")
 
 
 # ============================================================================
@@ -1112,6 +1272,10 @@ def make_handler(app: App):
                 if u.path == "/api/ping":
                     j = app.pings.get(q.get("id", ""))
                     return self._send(200, j.snapshot() if j else {"error": "no such job"})
+                if u.path == "/api/ssh/jobs":
+                    return self._send(200, {"jobs": [j.summary() for j in app.ssh_jobs.values()]})
+                if u.path == "/api/keys":
+                    return self._send(200, list_keys())
                 if u.path == "/api/ssh/job":
                     j = app.ssh_jobs.get(q.get("id", ""))
                     return self._send(200, j.snapshot(int(q.get("since", 0))) if j else {"error": "no such job"})
@@ -1177,6 +1341,9 @@ def make_handler(app: App):
                     app.mqtt.clear(); return self._send(200, {"ok": True})
                 if p == "/api/hosts/save":
                     h = {k: b.get(k) for k in ("id", "label", "host", "port", "user", "group")}
+                    old = next((x for x in app.data["hosts"] if x["id"] == h.get("id")), {})
+                    same = old and old.get("host") == h.get("host") and old.get("user") == h.get("user")
+                    h["key"] = bool(old.get("key")) and bool(same)
                     h["id"] = h.get("id") or secrets.token_hex(4)
                     h["port"] = int(h.get("port") or 22)
 
@@ -1198,6 +1365,24 @@ def make_handler(app: App):
                     app.ssh_jobs[job.id] = job
                     for k in list(app.ssh_jobs)[:-20]:
                         app.ssh_jobs.pop(k, None)
+                    return self._send(200, {"job": job.id})
+                if p == "/api/keys/generate":
+                    ensure_key()
+                    return self._send(200, list_keys())
+                if p == "/api/ssh/setupkey":
+                    host = next((x for x in app.data["hosts"] if x["id"] == b.get("id")), None)
+                    if not host:
+                        return self._send(200, {"error": "unknown host"})
+                    pub = ensure_key()
+                    job = SSHJob(host, install_key_command(pub), False, kind="setup")
+                    app.ssh_jobs[job.id] = job
+
+                    def mark_when_done(job=job, hid=host["id"]):
+                        while job.state in ("queued", "running"):
+                            time.sleep(0.3)
+                        if b"NETKIT_KEY_INSTALLED" in job.buf:
+                            app.update_data(lambda d: [h.update(key=True) for h in d["hosts"] if h["id"] == hid])
+                    threading.Thread(target=mark_when_done, daemon=True).start()
                     return self._send(200, {"job": job.id})
                 if p == "/api/ssh/stop":
                     j = app.ssh_jobs.get(b.get("job", ""))

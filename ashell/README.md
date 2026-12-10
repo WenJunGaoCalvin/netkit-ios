@@ -44,20 +44,22 @@ The dashboard opens inside a-Shell. To switch back to the terminal, use the brow
 
 ## SSH setup (once per server)
 
-Dashboard commands can't type a password, so set up key login in the a-Shell terminal:
+In the **SSH** tab, add the host and tap **🔑 Set up key login**, then **Start**. NetKit:
 
-```sh
-ssh-keygen -t ed25519          # once
-ssh-copy-id user@192.168.1.20  # once per server
-ssh user@192.168.1.20          # connect once to accept the host key, then exit
-```
+1. Creates this iPhone's SSH key (ed25519) in `~/Documents/.ssh/`, where a-Shell's `ssh` looks for keys. It does this only if no key exists yet.
+2. Connects to the server and adds the key to `~/.ssh/authorized_keys`. It skips this if the key is already there.
 
-After that, the SSH tab runs commands with no prompts.
+You type the server password **once**. a-Shell's `ssh` reads passwords from its own terminal, so NetKit can't type it for you. When that happens, a yellow note on the host card tells you what to do:
 
-**Live mode:**
-- A normal **Run** stops after 60 seconds, so a command that never ends can't hang the tab. Turn on **Live** (or use a snippet marked live, such as *MQTT live* or *Follow logs*) to stream for up to 30 minutes. **Stop** kills the remote command and everything it started.
-- Output is line-buffered on the server when `stdbuf` is installed (most Linux distributions), so each line appears as it's printed.
-- Only one SSH command runs at a time, because a-Shell runs one command at a time. Others wait their turn, shown as *waiting for another SSH job*. For an interactive session (vim, htop, tmux), use `ssh user@host` in the a-Shell terminal. **Copy ssh command** on each host card puts that command on your clipboard.
+- Tap the **terminal icon** at the top left of the dashboard.
+- If it asks for a key **passphrase**, just press **Return**. Then type the server **password** and press Return.
+- Tap **🌐** in the keyboard toolbar to return to the dashboard. Running jobs reconnect automatically.
+
+When setup finishes, the host shows **🔑 key**, and commands run without prompts. The same yellow note appears whenever a command on a host without key login is waiting for a password, instead of looking frozen.
+
+**This iPhone's SSH key** (bottom of the SSH tab) shows the key's fingerprint and has a **Copy public key** button, for adding the key elsewhere, such as GitHub or a router.
+
+For an interactive session (vim, htop, tmux), use `ssh user@host` in the a-Shell terminal. **Copy ssh** on each host card puts that command on your clipboard.
 
 ## Notes and limits
 

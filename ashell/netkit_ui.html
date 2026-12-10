@@ -86,6 +86,9 @@ nav button.on{color:var(--teal)} nav button.on .e{filter:none}
 .livechip.on{background:rgba(74,222,128,.16);border-color:rgba(74,222,128,.45);color:var(--green)}
 .dotlive{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:5px;animation:pulse 1.2s infinite}
 @keyframes pulse{50%{opacity:.25}}
+.banner{margin-top:10px;padding:12px;border-radius:12px;background:rgba(250,204,21,.12);border:1px solid rgba(250,204,21,.4);font-size:13.5px;line-height:1.45}
+.banner b{color:var(--yellow)} .banner ol{margin:6px 0 0;padding-left:20px} .banner li{margin:2px 0}
+.banner.ok{background:rgba(74,222,128,.12);border-color:rgba(74,222,128,.4)} .banner.ok b{color:var(--green)}
 .toggle{display:flex;align-items:center;justify-content:space-between;padding:8px 2px}
 .toggle input{width:auto;transform:scale(1.25)}
 </style>
@@ -214,11 +217,8 @@ nav button.on{color:var(--teal)} nav button.on .e{filter:none}
     <div id="sn-list"></div>
     <button class="btn ghost sm" style="margin-top:8px" onclick="editSnippet()">＋ Snippet</button>
   </div>
-  <h2>Set up keys (once)</h2>
-  <div class="card small">
-    In the a-Shell terminal run <span class="mono">ssh-keygen -t ed25519</span>, then
-    <span class="mono">ssh-copy-id user@host</span> for each server. Commands here need key login, since they can't prompt for a password.
-  </div>
+  <h2>This iPhone's SSH key</h2>
+  <div class="card" id="key-card"><div class="dim small">Loading…</div></div>
 </section>
 </main>
 
@@ -449,9 +449,10 @@ function renderHosts(){
     <div class="card hostcard">
       <div class="row">
         <div class="ico" style="background:rgba(129,140,248,.18);width:36px;height:36px;font-size:16px">${esc((h.label||h.host)[0]||"?").toUpperCase()}</div>
-        <div class="grow"><div style="font-weight:700">${esc(h.label||h.host)}</div><div class="small dim mono">${esc(h.user?h.user+"@":"")}${esc(h.host)}${h.port&&h.port!=22?":"+h.port:""}</div></div>
+        <div class="grow"><div style="font-weight:700">${esc(h.label||h.host)} ${h.key?'<span class="pill ok">🔑 key</span>':''}</div><div class="small dim mono">${esc(h.user?h.user+"@":"")}${esc(h.host)}${h.port&&h.port!=22?":"+h.port:""}</div></div>
         <button class="btn ghost sm" onclick='editHost(${JSON.stringify(h).replace(/'/g,"&#39;")})'>Edit</button>
       </div>
+      ${h.key?"":`<button class="btn sm" style="margin-top:10px;width:100%;background:var(--yellow)" onclick="setupKey('${h.id}')">🔑 Set up key login (one time)</button>`}
       <div class="chips" style="margin-top:10px">${snips.map((s,i)=>`<button class="chip" onclick="runSnip('${h.id}',${i})">${s.live?'<span class="dotlive" style="animation:none"></span>':''}${esc(s.name)}</button>`).join("")}</div>
       <div class="row"><input id="cmd-${h.id}" class="mono" placeholder="Command" autocapitalize="off" autocorrect="off" spellcheck="false" onkeydown="if(event.key==='Enter')runCmd('${h.id}')">
         <button class="btn indigo" id="run-${h.id}" onclick="runOrStop('${h.id}')">Run</button></div>
@@ -459,9 +460,11 @@ function renderHosts(){
         <button class="chip livechip ${state.live[h.id]?"on":""}" id="live-${h.id}" onclick="toggleLive('${h.id}')">● Live</button>
         <button class="btn ghost sm" onclick="copySsh('${h.id}')">Copy ssh</button>
         <span class="tiny dim grow" id="st-${h.id}" style="text-align:right"></span></div>
+      <div id="banner-${h.id}"></div>
       <div id="out-${h.id}"></div>
     </div>`).join("") : `<div class="card empty">No hosts yet. Add one, or save a device from a scan.</div>`;
   for (const id of Object.keys(state.jobs)) showJob(id);
+  renderKeyCard();
   $("sn-list").innerHTML = snips.map((s,i)=>`<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line)">
       <div class="grow"><div style="font-weight:600">${esc(s.name)} ${s.live?'<span class="pill ok">live</span>':''}</div><div class="small dim mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s.cmd)}</div></div>
       <button class="btn ghost sm" onclick="editSnippet(${i})">Edit</button></div>`).join("") || '<div class="dim small">No snippets.</div>';
@@ -486,6 +489,7 @@ async function runCmd(id){
 }
 async function stopJob(id){
   const j = state.jobs[id]; if (!j || j.stopping) return;
+  if (j.prompt) return toast("ssh is waiting in the a-Shell terminal: press Return on the empty prompt there to cancel");
   j.stopping = true; showJob(id);
   try{ await api("/api/ssh/stop",{job:j.job}); }catch(e){ toast(e.message); }
 }
@@ -495,7 +499,9 @@ async function pollJob(id){
   try{
     const s = await api(`/api/ssh/job?id=${j.job}&since=${j.since}`);
     j.text = (j.text + s.text).slice(-200000); j.since = s.size;
-    Object.assign(j, {state:s.state, exit:s.exit, seconds:s.seconds, can_stop:s.can_stop, max:s.max});
+    const wasRunning = j.state==="running"||j.state==="queued";
+    Object.assign(j, {state:s.state, exit:s.exit, seconds:s.seconds, can_stop:s.can_stop, max:s.max, prompt:s.prompt, kind:s.kind, installed:s.installed});
+    if (wasRunning && (s.state==="done"||s.state==="stopped") && s.kind==="setup") setupFinished(id, s);
     showJob(id, !!s.text);
     if (s.state==="running"||s.state==="queued") j.timer = setTimeout(()=>pollJob(id), 400);
   }catch(e){ j.state="done"; j.exit=-1; j.text += "\n"+e.message; showJob(id); }
@@ -505,10 +511,25 @@ function showJob(id, grew){
   const running = j.state==="running", queued = j.state==="queued";
   if (btn){ btn.textContent = (running||queued) ? (j.stopping ? "Stopping…" : "Stop") : "Run"; btn.className = "btn " + ((running||queued) ? "red" : "indigo"); btn.disabled = !!(j.stopping && (running||queued)); }
   st.innerHTML = queued ? "waiting for another SSH job…"
+    : running && j.prompt ? "⏳ waiting for you in a-Shell"
     : running && j.stopping ? "stopping…"
     : running ? `<span class="dotlive"></span>${j.live?"live":"running"} · ${j.seconds}s`
     : j.state==="stopped" ? `<span class="pill">stopped</span> ${j.seconds}s`
     : `<span class="pill ${j.exit===0?"ok":"bad"}">exit ${j.exit}</span> ${j.seconds}s`;
+  const bn = $("banner-"+id);
+  if (bn){
+    const back = 'tap <b>🌐</b> in the keyboard toolbar to come back here';
+    if (j.prompt==="password") bn.innerHTML = `<div class="banner"><b>a-Shell is waiting for this server's password</b> in its terminal.<ol>
+        <li>Tap the <b>terminal icon</b> at the top left of this page.</li><li>Type the server password, then Return.</li><li>Then ${back}.</li></ol>
+        ${j.kind==="setup"?"":'<div class="tiny dim" style="margin-top:6px">Tip: set up key login so this host never asks again.</div>'}</div>`;
+    else if (j.prompt==="key_passphrase") bn.innerHTML = `<div class="banner"><b>a-Shell is asking for a key passphrase</b> in its terminal${j.kind==="setup"?" (expected the first time)":""}.<ol>
+        <li>Tap the <b>terminal icon</b> at the top left of this page.</li><li>Press <b>Return</b> on the empty passphrase prompt.</li>
+        <li>When it asks for the <b>password</b>, type the server password, then Return.</li><li>Then ${back}.</li></ol></div>`;
+    else if (j.kind==="setup" && (j.state==="running"||j.state==="queued")) bn.innerHTML = `<div class="banner"><b>Installing this iPhone's key…</b> If a-Shell asks for a password, a yellow note appears here.</div>`;
+    else if (j.kind==="setup" && j.installed) bn.innerHTML = `<div class="banner ok"><b>Key login is set up.</b> Commands on this host won't ask for a password any more.</div>`;
+    else if (j.kind==="setup") bn.innerHTML = `<div class="banner"><b>Key setup didn't finish.</b> Check the output below, then try again.</div>`;
+    else bn.innerHTML = "";
+  }
   let box = out.querySelector(".out");
   if (!box){ out.innerHTML = `<div class="out mono ${j.live?"live":""}"></div>`; box = out.querySelector(".out"); }
   box.classList.toggle("live", j.live);
@@ -516,6 +537,66 @@ function showJob(id, grew){
   box.textContent = j.text || (queued ? "Queued…" : running ? "Waiting for output… (running, nothing printed yet)" : "(no output)");
   box.style.color = j.text ? "" : "var(--dim)";
   if (grew === undefined || atBottom) box.scrollTop = box.scrollHeight;
+}
+function setupKey(id){
+  const h = state.data.hosts.find(x=>x.id===id);
+  openSheet("custom", `
+    <h3 style="margin:0 0 6px">Set up key login</h3>
+    <div class="small">For <b class="mono">${esc((h.user?h.user+"@":"")+h.host)}</b>. NetKit will:</div>
+    <ol class="small" style="padding-left:20px;line-height:1.5">
+      <li>Create this iPhone's SSH key, if it doesn't have one yet.</li>
+      <li>Connect to the server and add the key to <span class="mono">~/.ssh/authorized_keys</span>.</li>
+    </ol>
+    <div class="banner" style="margin-top:4px">You'll type the server <b>password once</b>, in the a-Shell terminal. A note here tells you when, and what to tap.</div>
+    <div class="row" style="margin-top:14px"><div class="grow"></div>
+      <button class="btn ghost" onclick="closeSheet()">Cancel</button>
+      <button class="btn" style="background:var(--yellow)" onclick="startSetup('${id}')">Start</button></div>`);
+}
+async function startSetup(id){
+  closeSheet();
+  if (isRunning(id)) return toast("Wait for the running command to finish first");
+  try{
+    const r = await api("/api/ssh/setupkey",{id});
+    state.jobs[id] = {job:r.job, since:0, text:"", state:"queued", live:false, kind:"setup", exit:null, seconds:0, stopping:false};
+    showJob(id); pollJob(id); loadKeys();
+  }catch(e){ toast(e.message); }
+}
+async function setupFinished(id, s){
+  if (s.installed){
+    toast("🔑 Key installed");
+    try{ const j = await api("/api/info"); state.data = j.data; }catch(e){}
+    setTimeout(renderHosts, 300);
+  }
+}
+async function loadKeys(){ try{ state.keys = await api("/api/keys"); renderKeyCard(); }catch(e){} }
+function renderKeyCard(){
+  const el = $("key-card"); if (!el) return;
+  const k = state.keys; if (!k){ loadKeys(); return; }
+  if (!k.keys.length){
+    el.innerHTML = `<div class="small">No key yet. One is created automatically when you tap <b>Set up key login</b> on a host, or create it now.</div>
+      <button class="btn ghost sm" style="margin-top:10px" onclick="genKey()">Create key</button>`;
+    return;
+  }
+  el.innerHTML = k.keys.map(x=>`<div style="padding:4px 0">
+      <div class="row"><div class="grow"><b>${esc(x.name)}</b> <span class="tiny dim">${esc(x.type)}</span></div>
+        <button class="btn ghost sm" onclick='copyText(${JSON.stringify(x.pub)})'>Copy public key</button></div>
+      <div class="tiny dim mono" style="margin-top:4px;word-break:break-all">${esc(x.fingerprint)}</div></div>`).join("")
+    + `<div class="tiny dim" style="margin-top:8px">Stored in <span class="mono">${esc(k.dir)}</span>, where a-Shell's ssh looks for keys. Paste the public key anywhere else that asks for one, such as GitHub or a router.</div>`;
+}
+async function genKey(){ try{ state.keys = await api("/api/keys/generate",{}); renderKeyCard(); toast("Key created"); }catch(e){ toast(e.message); } }
+function copyText(t){ navigator.clipboard && navigator.clipboard.writeText(t).then(()=>toast("Copied"), ()=>prompt("Copy this:", t)); }
+async function restoreJobs(){
+  // The page reloads when you come back from the a-Shell terminal: pick up running jobs again.
+  try{
+    const r = await api("/api/ssh/jobs");
+    for (const j of r.jobs){
+      if ((j.state==="running"||j.state==="queued") && j.host_id){
+        state.jobs[j.host_id] = {job:j.id, since:0, text:"", state:j.state, live:j.live, kind:j.kind, exit:null, seconds:0, stopping:false};
+        pollJob(j.host_id);
+      }
+    }
+    if (r.jobs.some(j=>j.state==="running"||j.state==="queued")) go("ssh");
+  }catch(e){}
 }
 function copySsh(id){
   const h = state.data.hosts.find(x=>x.id===id);
@@ -578,7 +659,7 @@ async function doPublish(){
   try{ await api("/api/mqtt/publish",{topic:t,payload:$("pub-p").value,retain:$("pub-r").checked}); closeSheet(); toast("Published"); }catch(e){ toast(e.message); }
 }
 
-loadInfo().then(()=>{ pollScan(); pollMqtt(); });
+loadInfo().then(()=>{ pollScan(); pollMqtt(); restoreJobs(); loadKeys(); });
 </script>
 </body>
 </html>
