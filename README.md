@@ -1,5 +1,7 @@
 # NetKit: network toolkit and SSH terminal for iOS
 
+> **No Mac?** Use the [a-Shell version](ashell/README.md). It's a dashboard that runs on the iPhone itself, with no sideloading and no 7-day expiry.
+
 A SwiftUI app (iOS 17+) that does everything on the phone. There's no bridge server.
 
 | Tab | What it does |

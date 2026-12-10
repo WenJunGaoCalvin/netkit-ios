@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="color-scheme" content="dark">
+<title>NetKit</title>
+<style>
+:root{
+  --bg:#0b0f14; --panel:#131a22; --panel2:#18212b; --line:#223040; --text:#e6edf3; --dim:#8b98a5;
+  --teal:#2dd4bf; --green:#4ade80; --orange:#fb923c; --pink:#f472b6; --indigo:#818cf8; --red:#f87171; --yellow:#facc15;
+  --r:16px; --safe-b:env(safe-area-inset-bottom);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
+body{padding-bottom:calc(76px + var(--safe-b))}
+.mono{font-family:ui-monospace,"SF Mono",Menlo,monospace}
+header{position:sticky;top:0;z-index:5;background:rgba(11,15,20,.88);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  padding:calc(10px + env(safe-area-inset-top)) 16px 10px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+header h1{font-size:20px;margin:0;flex:1;letter-spacing:-.2px}
+header .pill{font-size:12px}
+main{padding:14px 14px 0}
+section{display:none} section.on{display:block}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px;margin-bottom:12px}
+.row{display:flex;align-items:center;gap:10px}
+.grow{flex:1;min-width:0}
+.dim{color:var(--dim)} .small{font-size:12px} .tiny{font-size:11px}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:18px 4px 8px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.tool{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px;text-align:left;color:var(--text);
+  display:flex;flex-direction:column;gap:10px;min-height:108px;font:inherit}
+.tool:active,.btn:active,.qbtn:active{transform:scale(.97)}
+.ico{width:40px;height:40px;border-radius:11px;display:grid;place-items:center;font-size:20px}
+.tool b{font-size:15px} .tool span{font-size:12px;color:var(--dim)}
+.qbtn{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px 6px;color:var(--text);font:inherit;
+  display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;font-weight:600}
+.qbtn .e{font-size:18px}
+.btn{border:0;border-radius:12px;padding:10px 14px;font:inherit;font-weight:600;color:#06121a;background:var(--teal)}
+.btn.ghost{background:var(--panel2);color:var(--text);border:1px solid var(--line)}
+.btn.red{background:var(--red);color:#1a0606} .btn.pink{background:var(--pink)} .btn.orange{background:var(--orange)} .btn.indigo{background:var(--indigo)}
+.btn.sm{padding:7px 10px;font-size:13px;border-radius:10px}
+.btn:disabled{opacity:.45}
+input,select,textarea{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:12px;padding:11px 12px;font:inherit;font-size:16px;outline:none}
+input:focus,textarea:focus{border-color:var(--teal)}
+label.f{display:block;font-size:12px;color:var(--dim);margin:10px 2px 4px}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:2px 0 6px;scrollbar-width:none} .chips::-webkit-scrollbar{display:none}
+.chip{white-space:nowrap;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:999px;padding:6px 12px;font-size:13px}
+.chip.x{background:rgba(244,114,182,.15);border-color:rgba(244,114,182,.35)}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(45,212,191,.16);color:var(--teal)}
+.pill.ok{background:rgba(74,222,128,.15);color:var(--green)} .pill.bad{background:rgba(248,113,113,.15);color:var(--red)}
+.bar{height:6px;background:var(--panel2);border-radius:6px;overflow:hidden;margin-top:10px}
+.bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--teal),var(--indigo));transition:width .3s}
+.dev{display:flex;gap:12px;align-items:center;padding:12px 2px;border-bottom:1px solid var(--line)}
+.dev:last-child{border-bottom:0}
+.dev .ico{width:36px;height:36px;font-size:17px;background:rgba(45,212,191,.12)}
+.ports{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.port{font-size:10.5px;padding:1px 6px;border-radius:6px;background:rgba(129,140,248,.16);color:#c7d2fe}
+.stats{display:grid;grid-template-columns:repeat(6,1fr);text-align:center;gap:2px}
+.stats b{display:block;font-size:15px} .stats span{font-size:10.5px;color:var(--dim)}
+.log{background:#05080c;border:1px solid var(--line);border-radius:12px;padding:10px;max-height:44vh;overflow:auto;font-size:12.5px;white-space:pre-wrap;word-break:break-all}
+.log .bad{color:var(--red)}
+.msg{padding:10px 2px;border-bottom:1px solid var(--line)} .msg:last-child{border-bottom:0}
+.msg .t{color:var(--pink);font-size:12px;font-weight:700;word-break:break-all}
+.msg .p{font-size:13.5px;margin-top:3px;word-break:break-word;white-space:pre-wrap}
+.seg{display:flex;background:var(--panel2);border-radius:12px;padding:3px;border:1px solid var(--line)}
+.seg button{flex:1;border:0;background:none;color:var(--dim);padding:8px;border-radius:9px;font:inherit;font-weight:600;font-size:13px}
+.seg button.on{background:var(--panel);color:var(--text)}
+nav{position:fixed;bottom:0;left:0;right:0;z-index:6;display:flex;background:rgba(14,19,26,.94);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border-top:1px solid var(--line);padding:6px 4px calc(6px + var(--safe-b))}
+nav button{flex:1;background:none;border:0;color:var(--dim);font:inherit;font-size:10.5px;font-weight:600;display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 0}
+nav button .e{font-size:20px;filter:grayscale(1) opacity(.7)}
+nav button.on{color:var(--teal)} nav button.on .e{filter:none}
+.sheet-bg{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:20;display:none}
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:21;background:var(--panel);border-radius:20px 20px 0 0;border-top:1px solid var(--line);
+  padding:14px 16px calc(18px + var(--safe-b));max-height:86vh;overflow:auto;transform:translateY(105%);transition:transform .25s}
+.sheet.on{transform:none} .sheet-bg.on{display:block}
+.grab{width:40px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 12px}
+.toast{position:fixed;left:50%;bottom:calc(90px + var(--safe-b));transform:translateX(-50%);background:#1f2a36;border:1px solid var(--line);
+  padding:10px 14px;border-radius:12px;font-size:13px;z-index:30;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+.toast.on{opacity:1}
+.empty{text-align:center;color:var(--dim);padding:26px 10px}
+.hostcard .row+.row{margin-top:8px}
+.out{background:#05080c;border:1px solid var(--line);border-radius:12px;padding:10px;font-size:12px;white-space:pre;overflow:auto;max-height:46vh;margin-top:10px}
+.toggle{display:flex;align-items:center;justify-content:space-between;padding:8px 2px}
+.toggle input{width:auto;transform:scale(1.25)}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">NetKit</h1>
+  <span id="netpill" class="pill mono">…</span>
+</header>
+
+<main>
+<!-- HOME -->
+<section id="home" class="on">
+  <div class="card row">
+    <div class="ico" style="background:rgba(45,212,191,.14)">📶</div>
+    <div class="grow">
+      <div class="mono" style="font-size:17px;font-weight:700" id="h-ip">—</div>
+      <div class="small dim" id="h-net">detecting network…</div>
+    </div>
+    <button class="btn ghost sm" onclick="loadInfo()">↻</button>
+  </div>
+
+  <div class="grid2">
+    <button class="tool" onclick="go('scan');startScan()"><div class="ico" style="background:rgba(45,212,191,.14)">🛰️</div><div><b>Scan Network</b><br><span>Find devices & ports</span></div></button>
+    <button class="tool" onclick="go('ping')"><div class="ico" style="background:rgba(74,222,128,.14)">📈</div><div><b>Ping</b><br><span>ICMP & TCP tests</span></div></button>
+    <button class="tool" onclick="go('ssh')"><div class="ico" style="background:rgba(129,140,248,.16)">⌨️</div><div><b>SSH</b><br><span>Hosts & commands</span></div></button>
+    <button class="tool" onclick="go('mqtt')"><div class="ico" style="background:rgba(244,114,182,.15)">📡</div><div><b>MQTT</b><br><span>Live topics</span></div></button>
+  </div>
+
+  <h2>Quick ping tests</h2>
+  <div class="grid2">
+    <button class="tool" style="min-height:auto" onclick="quickPing(state.net&&state.net.gateway,'icmp',0,10)"><b>🛜 Router</b><span class="mono" id="q-gw">—</span></button>
+    <button class="tool" style="min-height:auto" onclick="quickPing('1.1.1.1','icmp',0,10)"><b>☁️ Cloudflare</b><span class="mono">1.1.1.1</span></button>
+    <button class="tool" style="min-height:auto" onclick="quickPing('8.8.8.8','icmp',0,10)"><b>🔎 Google DNS</b><span class="mono">8.8.8.8</span></button>
+    <button class="tool" style="min-height:auto" onclick="quickPing('google.com','tcp',443,10)"><b>🌐 Internet</b><span class="mono">TCP 443 google.com</span></button>
+  </div>
+  <p class="tiny dim" style="margin:14px 4px">Runs on this iPhone, on whatever network it's joined. Keep a-Shell in the foreground while you use it.</p>
+</section>
+
+<!-- SCAN -->
+<section id="scan">
+  <div class="card">
+    <div class="row">
+      <div class="grow">
+        <div class="mono" style="font-weight:700" id="s-cidr">Local network</div>
+        <div class="small dim" id="s-phase">Ping sweep + TCP probes + name lookup</div>
+      </div>
+      <button class="btn" id="s-btn" onclick="toggleScan()">Scan</button>
+    </div>
+    <div class="bar"><i id="s-bar"></i></div>
+  </div>
+  <div class="row" style="margin-bottom:10px">
+    <input id="s-filter" placeholder="Filter IP / name / port" oninput="renderScan()">
+    <button class="chip" id="s-ssh" onclick="state.sshOnly=!state.sshOnly;this.classList.toggle('x');renderScan()">SSH only</button>
+  </div>
+  <div class="card" style="padding:4px 12px" id="s-list"><div class="empty">Tap Scan to discover devices.</div></div>
+</section>
+
+<!-- PING -->
+<section id="ping">
+  <div class="row"><input id="p-host" class="mono" placeholder="Host or IP" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+  <div class="chips" id="p-chips" style="margin-top:8px"></div>
+  <div class="grid3" style="margin-top:4px">
+    <button class="qbtn" onclick="ping('icmp',0,4)"><span class="e">④</span>Ping ×4</button>
+    <button class="qbtn" onclick="ping('icmp',0,20)"><span class="e">⑳</span>Ping ×20</button>
+    <button class="qbtn" onclick="ping('icmp',0,0)"><span class="e">∞</span>Continuous</button>
+    <button class="qbtn" onclick="ping('tcp',22,4)"><span class="e">🔐</span>TCP 22</button>
+    <button class="qbtn" onclick="ping('tcp',80,4)"><span class="e">🌐</span>TCP 80</button>
+    <button class="qbtn" onclick="ping('tcp',443,4)"><span class="e">🔒</span>TCP 443</button>
+    <button class="qbtn" onclick="ping('tcp',1883,4)"><span class="e">📡</span>TCP 1883</button>
+    <button class="qbtn" onclick="customTcp()"><span class="e">#️⃣</span>TCP custom</button>
+    <button class="qbtn" style="background:rgba(248,113,113,.15)" onclick="stopPing()"><span class="e">⏹</span>Stop</button>
+  </div>
+  <div class="card" style="margin-top:12px;padding:10px 6px">
+    <div class="stats">
+      <div><b id="ps-sent">0</b><span>sent</span></div><div><b id="ps-loss">0%</b><span>loss</span></div>
+      <div><b id="ps-min">–</b><span>min</span></div><div><b id="ps-avg">–</b><span>avg</span></div>
+      <div><b id="ps-max">–</b><span>max</span></div><div><b id="ps-jit">–</b><span>jitter</span></div>
+    </div>
+  </div>
+  <div class="log mono" id="p-log"><span class="dim">Pick a target and a test.</span></div>
+</section>
+
+<!-- MQTT -->
+<section id="mqtt">
+  <div class="card">
+    <div class="row">
+      <span id="m-dot" style="width:10px;height:10px;border-radius:50%;background:var(--dim)"></span>
+      <div class="grow"><div class="small" id="m-status">Disconnected</div><div class="tiny dim" id="m-count">0 messages</div></div>
+      <button class="btn pink" id="m-btn" onclick="mqttToggle()">Connect</button>
+    </div>
+    <details id="m-cfg" style="margin-top:10px">
+      <summary class="small dim">Broker settings</summary>
+      <label class="f">Host</label><input id="m-host" class="mono" placeholder="192.168.1.10" autocapitalize="off" autocorrect="off">
+      <div class="grid2">
+        <div><label class="f">Port</label><input id="m-port" type="number" value="1883"></div>
+        <div><label class="f">Username</label><input id="m-user" autocapitalize="off" autocorrect="off"></div>
+      </div>
+      <label class="f">Password</label><input id="m-pass" type="password">
+      <label class="f">Subscribe on connect (one per line)</label><textarea id="m-topics" class="mono" rows="3">#</textarea>
+      <div class="toggle"><span class="small">TLS</span><input type="checkbox" id="m-tls"></div>
+      <div class="toggle"><span class="small">Allow self-signed cert</span><input type="checkbox" id="m-insecure"></div>
+    </details>
+  </div>
+  <div class="row"><input id="m-new" class="mono" placeholder="Add topic, e.g. sensors/#" autocapitalize="off" autocorrect="off"><button class="btn ghost" onclick="mqttSub()">Sub</button></div>
+  <div class="chips" id="m-subs" style="margin-top:8px"></div>
+  <div class="row" style="margin:6px 0 10px">
+    <div class="seg grow"><button class="on" id="m-tab-l" onclick="mqttTab(0)">Latest</button><button id="m-tab-f" onclick="mqttTab(1)">Live feed</button></div>
+    <button class="btn ghost sm" id="m-pause" onclick="mqttPause()">⏸</button>
+    <button class="btn ghost sm" onclick="openSheet('pub')">✉️</button>
+    <button class="btn ghost sm" onclick="api('/api/mqtt/clear',{}).then(()=>{state.mqttFeed=[];state.mqttSince=0})">🗑</button>
+  </div>
+  <input id="m-filter" placeholder="Filter topic / payload" oninput="renderMqtt()" style="margin-bottom:10px">
+  <div class="card" style="padding:4px 12px" id="m-list"><div class="empty">Not connected.</div></div>
+</section>
+
+<!-- SSH -->
+<section id="ssh">
+  <div class="row" style="margin-bottom:10px">
+    <div class="grow small dim">Commands run through a-Shell's <span class="mono">ssh</span> using your keys. For an interactive shell, use the a-Shell terminal.</div>
+    <button class="btn indigo sm" onclick="editHost()">＋ Host</button>
+  </div>
+  <div id="h-list"></div>
+  <h2>Snippets</h2>
+  <div class="card">
+    <div id="sn-list"></div>
+    <button class="btn ghost sm" style="margin-top:8px" onclick="editSnippet()">＋ Snippet</button>
+  </div>
+  <h2>Set up keys (once)</h2>
+  <div class="card small">
+    In the a-Shell terminal run <span class="mono">ssh-keygen -t ed25519</span>, then
+    <span class="mono">ssh-copy-id user@host</span> for each server. Commands here need key login, since they can't prompt for a password.
+  </div>
+</section>
+</main>
+
+<nav>
+  <button class="on" data-s="home" onclick="go('home')"><span class="e">🏠</span>Home</button>
+  <button data-s="scan" onclick="go('scan')"><span class="e">🛰️</span>Scan</button>
+  <button data-s="ping" onclick="go('ping')"><span class="e">📈</span>Ping</button>
+  <button data-s="mqtt" onclick="go('mqtt')"><span class="e">📡</span>MQTT</button>
+  <button data-s="ssh" onclick="go('ssh')"><span class="e">⌨️</span>SSH</button>
+</nav>
+
+<div class="sheet-bg" id="sheet-bg" onclick="closeSheet()"></div>
+<div class="sheet" id="sheet"><div class="grab"></div><div id="sheet-body"></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const TOKEN = "__NETKIT_TOKEN__";
+const state = {net:null, data:null, scanTimer:null, scan:null, sshOnly:false, pingId:null, pingTimer:null,
+  mqttTimer:null, mqttSince:0, mqttFeed:[], mqtt:null, mqttTab:0, out:{}};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const SERVICES = {22:"ssh",80:"http",443:"https",445:"smb",554:"rtsp",1883:"mqtt",3389:"rdp",5000:"upnp",5900:"vnc",8080:"http-alt",8443:"https-alt",8883:"mqtts",9100:"printer",62078:"apple"};
+
+async function api(path, body){
+  const opt = {headers:{"X-Token":TOKEN}};
+  if (body !== undefined){ opt.method="POST"; opt.headers["Content-Type"]="application/json"; opt.body=JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  const j = await r.json();
+  if (j && j.error) throw new Error(j.error);
+  return j;
+}
+function toast(t){ const el=$("toast"); el.textContent=t; el.classList.add("on"); clearTimeout(el._t); el._t=setTimeout(()=>el.classList.remove("on"),2200); }
+
+function go(s){
+  document.querySelectorAll("section").forEach(x=>x.classList.toggle("on", x.id===s));
+  document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on", b.dataset.s===s));
+  $("title").textContent = {home:"NetKit",scan:"Network Scan",ping:"Ping",mqtt:"MQTT",ssh:"SSH"}[s];
+  if (s==="ping") renderPingChips();
+  if (s==="ssh") renderHosts();
+  window.scrollTo(0,0);
+}
+
+/* ---------- info ---------- */
+async function loadInfo(){
+  try{
+    const j = await api("/api/info");
+    state.net = j.net; state.data = j.data;
+    const n = j.net;
+    $("h-ip").textContent = n ? n.ip : "No network";
+    $("h-net").textContent = n ? `${n.name} · ${n.cidr} · router ${n.gateway}` : "Join Wi-Fi to scan";
+    $("netpill").textContent = n ? n.cidr : "offline";
+    $("q-gw").textContent = n ? n.gateway : "—";
+    $("s-cidr").textContent = n ? n.cidr : "Local network";
+    const m = j.data.mqtt || {};
+    $("m-host").value = m.host||""; $("m-port").value = m.port||1883; $("m-user").value = m.username||"";
+    $("m-pass").value = m.password||""; $("m-topics").value = (m.topics||["#"]).join("\n");
+    $("m-tls").checked = !!m.tls; $("m-insecure").checked = !!m.insecure;
+    if (!m.host) $("m-cfg").open = true;
+  }catch(e){ toast("Can't reach NetKit: "+e.message); }
+}
+
+/* ---------- scan ---------- */
+async function startScan(){
+  try{ await api("/api/scan/start",{}); }catch(e){ toast(e.message); }
+  pollScan();
+}
+async function toggleScan(){
+  if (state.scan && state.scan.running){ await api("/api/scan/stop",{}); } else { startScan(); }
+}
+async function pollScan(){
+  clearTimeout(state.scanTimer);
+  try{
+    const s = await api("/api/scan"); state.scan = s;
+    $("s-phase").textContent = s.phase || "Ready";
+    $("s-bar").style.width = (s.progress*100)+"%";
+    $("s-btn").textContent = s.running ? "Stop" : "Scan";
+    $("s-btn").className = "btn" + (s.running ? " red" : "");
+    if (s.net) $("s-cidr").textContent = s.net.cidr;
+    renderScan();
+    if (s.running) state.scanTimer = setTimeout(pollScan, 700);
+  }catch(e){ toast(e.message); }
+}
+function devIcon(d){
+  if (d.self) return "📱"; if (d.gateway) return "🛜";
+  const p=d.ports||[];
+  if (p.includes(62078)) return "📱"; if (p.includes(9100)) return "🖨️"; if (p.includes(554)) return "📹";
+  if (p.includes(1883)||p.includes(8883)) return "📡"; if (p.includes(22)) return "🖥️"; if (p.includes(3389)||p.includes(445)) return "💻";
+  return "🔹";
+}
+function renderScan(){
+  const s = state.scan; if (!s) return;
+  const f = $("s-filter").value.trim().toLowerCase();
+  const list = s.devices.filter(d => (!state.sshOnly || d.ports.includes(22)) &&
+    (!f || d.ip.includes(f) || (d.name||"").toLowerCase().includes(f) || d.ports.some(p=>String(p)===f || (SERVICES[p]||"")===f)));
+  if (!list.length){ $("s-list").innerHTML = `<div class="empty">${s.running?"Scanning…":"No devices found. If this stays empty, allow Local Network access for a-Shell in iOS Settings › Privacy & Security."}</div>`; return; }
+  $("s-list").innerHTML = list.map(d => `
+    <div class="dev" onclick='devSheet(${JSON.stringify(d.ip)})'>
+      <div class="ico">${devIcon(d)}</div>
+      <div class="grow">
+        <div style="font-weight:650">${esc(d.name || d.ip)} ${d.self?'<span class="pill">you</span>':''}${d.gateway?'<span class="pill">router</span>':''}</div>
+        <div class="small dim mono">${d.name ? esc(d.ip) : ""}</div>
+        <div class="ports">${d.ports.map(p=>`<span class="port">${SERVICES[p]||p}</span>`).join("")}</div>
+      </div>
+      <div class="small dim mono">${d.ping!=null ? Math.round(d.ping)+" ms" : ""}</div>
+    </div>`).join("");
+}
+function devSheet(ip){
+  const d = state.scan.devices.find(x=>x.ip===ip); if (!d) return;
+  openSheet("custom", `
+    <div class="row"><div class="ico" style="background:rgba(45,212,191,.12)">${devIcon(d)}</div>
+      <div class="grow"><div style="font-weight:700">${esc(d.name||d.ip)}</div><div class="small dim mono">${d.name?esc(d.ip):(d.ports.length?d.ports.length+" open ports":"no open ports found")}</div></div></div>
+    <div class="grid2" style="margin-top:14px">
+      <button class="btn" onclick="closeSheet();quickPing('${d.ip}','icmp',0,10)">Ping ×10</button>
+      <button class="btn ghost" onclick="closeSheet();go('ping');$('p-host').value='${d.ip}'">Ping tests…</button>
+      <button class="btn indigo" onclick="closeSheet();editHost({host:'${d.ip}',label:${JSON.stringify(d.name||"").replace(/"/g,"&quot;")}})">Save as SSH host</button>
+      <button class="btn pink" onclick="useBroker('${d.ip}')">Use as MQTT broker</button>
+    </div>
+    <button class="btn ghost" style="width:100%;margin-top:10px" onclick="probeAll('${d.ip}')">Probe 30 common ports</button>
+    <div id="probe-out" class="small" style="margin-top:10px"></div>`);
+}
+async function probeAll(ip){
+  $("probe-out").innerHTML = '<span class="dim">Probing…</span>';
+  const ports=[21,22,23,25,53,80,110,139,143,443,445,554,993,1883,3000,3306,3389,5000,5432,5900,6379,8000,8080,8081,8443,8883,9000,9090,9100,62078];
+  try{
+    const r = await api("/api/probe",{host:ip,ports});
+    const open = r.results.filter(x=>x.state==="open");
+    $("probe-out").innerHTML = open.length ? open.map(x=>`<div class="row mono" style="padding:4px 0"><b style="width:60px">${x.port}</b><span class="dim">${esc(x.service)}</span></div>`).join("")
+      : '<span class="dim">No open ports among the 30 checked.</span>';
+  }catch(e){ $("probe-out").textContent = e.message; }
+}
+function useBroker(ip){ closeSheet(); $("m-host").value=ip; $("m-port").value=1883; go("mqtt"); $("m-cfg").open=true; toast("Broker set — tap Connect"); }
+
+/* ---------- ping ---------- */
+function renderPingChips(){
+  const t = [];
+  if (state.net) t.push(state.net.gateway);
+  t.push("1.1.1.1","8.8.8.8","google.com", ...((state.data&&state.data.recent)||[]));
+  $("p-chips").innerHTML = [...new Set(t)].map(x=>`<button class="chip mono" onclick="$('p-host').value='${esc(x)}'">${esc(x)}</button>`).join("");
+}
+function quickPing(host, mode, port, count){ if(!host) return toast("No router detected"); go("ping"); $("p-host").value=host; ping(mode,port,count); }
+function customTcp(){ const p = prompt("TCP port", "8080"); if (p && +p>0 && +p<65536) ping("tcp", +p, 4); }
+async function ping(mode, port, count){
+  const host = $("p-host").value.trim(); if (!host) return toast("Enter a host first");
+  $("p-host").blur();
+  try{
+    const r = await api("/api/ping/start",{host,mode,port,count});
+    state.pingId = r.id;
+    if (state.data && !state.data.recent.includes(host)) state.data.recent.unshift(host);
+    pollPing();
+  }catch(e){ toast(e.message); }
+}
+async function stopPing(){ await api("/api/ping/stop",{}); }
+async function pollPing(){
+  clearTimeout(state.pingTimer);
+  if (!state.pingId) return;
+  try{
+    const s = await api("/api/ping?id="+state.pingId);
+    $("ps-sent").textContent=s.sent; $("ps-loss").textContent=s.loss+"%";
+    $("ps-loss").style.color = s.loss>0 ? "var(--orange)" : "";
+    for (const k of ["min","avg","max"]) $("ps-"+k).textContent = s[k]==null?"–":s[k];
+    $("ps-jit").textContent = s.jitter==null?"–":s.jitter;
+    const log = $("p-log");
+    log.innerHTML = s.lines.map(l=>`<div class="${l.ok?"":"bad"}">${esc(l.t)}</div>`).join("");
+    log.scrollTop = log.scrollHeight;
+    if (s.running) state.pingTimer = setTimeout(pollPing, 400);
+  }catch(e){ toast(e.message); }
+}
+
+/* ---------- mqtt ---------- */
+function mqttCfg(){
+  return {host:$("m-host").value.trim(), port:+$("m-port").value||1883, username:$("m-user").value.trim(),
+    password:$("m-pass").value, tls:$("m-tls").checked, insecure:$("m-insecure").checked,
+    topics:$("m-topics").value.split("\n").map(s=>s.trim()).filter(Boolean)};
+}
+async function mqttToggle(){
+  try{
+    if (state.mqtt && (state.mqtt.connected || state.mqtt.status.startsWith("Reconnecting") || state.mqtt.status.startsWith("Connecting"))){
+      await api("/api/mqtt/disconnect",{});
+    } else {
+      const c = mqttCfg(); if (!c.host){ $("m-cfg").open=true; return toast("Enter the broker host"); }
+      state.mqttFeed=[]; state.mqttSince=0;
+      await api("/api/mqtt/connect", c); $("m-cfg").open=false;
+    }
+  }catch(e){ toast(e.message); }
+  pollMqtt();
+}
+async function mqttSub(){
+  const t = $("m-new").value.trim(); if (!t) return;
+  try{ await api("/api/mqtt/subscribe",{topic:t}); $("m-new").value=""; pollMqtt(); }catch(e){ toast(e.message); }
+}
+async function mqttUnsub(t){ await api("/api/mqtt/unsubscribe",{topic:t}); pollMqtt(); }
+async function mqttPause(){ await api("/api/mqtt/pause",{paused:!(state.mqtt&&state.mqtt.paused)}); pollMqtt(); }
+function mqttTab(i){ state.mqttTab=i; $("m-tab-l").classList.toggle("on",i===0); $("m-tab-f").classList.toggle("on",i===1); renderMqtt(); }
+async function pollMqtt(){
+  clearTimeout(state.mqttTimer);
+  try{
+    const s = await api("/api/mqtt?since="+state.mqttSince); state.mqtt = s;
+    if (s.feed.length){ state.mqttFeed = state.mqttFeed.concat(s.feed).slice(-500); state.mqttSince = s.feed[s.feed.length-1].s; }
+    $("m-status").textContent = s.status;
+    $("m-dot").style.background = s.connected ? "var(--green)" : (s.status.startsWith("Disc") ? "var(--dim)" : "var(--yellow)");
+    $("m-count").textContent = `${s.received} messages · ${s.latest.length} topics${s.paused?" · paused":""}`;
+    const active = s.connected || !s.status.startsWith("Disc") && !s.status.startsWith("broker refused");
+    $("m-btn").textContent = active ? "Disconnect" : "Connect";
+    $("m-btn").className = "btn " + (active ? "red" : "pink");
+    $("m-pause").textContent = s.paused ? "▶︎" : "⏸";
+    $("m-subs").innerHTML = s.subs.map(t=>`<span class="chip x mono">${esc(t)} <a onclick='mqttUnsub(${JSON.stringify(t)})' style="margin-left:4px">✕</a></span>`).join("");
+    renderMqtt();
+  }catch(e){}
+  state.mqttTimer = setTimeout(pollMqtt, state.mqtt && state.mqtt.connected ? 800 : 2000);
+}
+function fmtTime(ts){ return new Date(ts*1000).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}); }
+function renderMqtt(){
+  const s = state.mqtt; if (!s) return;
+  const f = $("m-filter").value.trim().toLowerCase();
+  let items = state.mqttTab===0 ? s.latest : state.mqttFeed.slice().reverse();
+  if (f) items = items.filter(m => m.topic.toLowerCase().includes(f) || m.payload.toLowerCase().includes(f));
+  if (!items.length){ $("m-list").innerHTML = `<div class="empty">${s.connected ? "Waiting for messages…" : "Not connected."}</div>`; return; }
+  $("m-list").innerHTML = items.slice(0,300).map(m=>`
+    <div class="msg"><div class="row"><div class="t grow mono">${esc(m.topic)}${m.retain?' <span class="pill">R</span>':''}</div><div class="tiny dim">${fmtTime(m.ts)}</div></div>
+    <div class="p mono">${esc(m.payload)}</div></div>`).join("");
+}
+
+/* ---------- ssh ---------- */
+function renderHosts(){
+  const d = state.data; if (!d) return;
+  const snips = d.snippets||[];
+  $("h-list").innerHTML = d.hosts.length ? d.hosts.map(h=>`
+    <div class="card hostcard">
+      <div class="row">
+        <div class="ico" style="background:rgba(129,140,248,.18);width:36px;height:36px;font-size:16px">${esc((h.label||h.host)[0]||"?").toUpperCase()}</div>
+        <div class="grow"><div style="font-weight:700">${esc(h.label||h.host)}</div><div class="small dim mono">${esc(h.user?h.user+"@":"")}${esc(h.host)}${h.port&&h.port!=22?":"+h.port:""}</div></div>
+        <button class="btn ghost sm" onclick='editHost(${JSON.stringify(h).replace(/'/g,"&#39;")})'>Edit</button>
+      </div>
+      <div class="chips" style="margin-top:10px">${snips.map((s,i)=>`<button class="chip" onclick="runSnip('${h.id}',${i})">${esc(s.name)}</button>`).join("")}</div>
+      <div class="row"><input id="cmd-${h.id}" class="mono" placeholder="Command" autocapitalize="off" autocorrect="off" spellcheck="false" onkeydown="if(event.key==='Enter')runCmd('${h.id}')">
+        <button class="btn indigo" onclick="runCmd('${h.id}')">Run</button></div>
+      <div class="row" style="margin-top:8px"><button class="btn ghost sm" onclick="copySsh('${h.id}')">Copy ssh command</button><span class="tiny dim grow" id="st-${h.id}"></span></div>
+      <div id="out-${h.id}"></div>
+    </div>`).join("") : `<div class="card empty">No hosts yet. Add one, or save a device from a scan.</div>`;
+  for (const [id, o] of Object.entries(state.out)) showOut(id, o);
+  $("sn-list").innerHTML = snips.map((s,i)=>`<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line)">
+      <div class="grow"><div style="font-weight:600">${esc(s.name)}</div><div class="small dim mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(s.cmd)}</div></div>
+      <button class="btn ghost sm" onclick="editSnippet(${i})">Edit</button></div>`).join("") || '<div class="dim small">No snippets.</div>';
+}
+function runSnip(id, i){ const s = state.data.snippets[i]; $("cmd-"+id).value = s.cmd; runCmd(id); }
+async function runCmd(id){
+  const cmd = $("cmd-"+id).value.trim(); if (!cmd) return;
+  $("st-"+id).textContent = "Running…"; $("cmd-"+id).blur();
+  try{
+    const r = await api("/api/ssh/run",{id,cmd});
+    state.out[id] = r; showOut(id, r);
+  }catch(e){ state.out[id] = {exit:-1, output:e.message, seconds:0}; showOut(id, state.out[id]); }
+}
+function showOut(id, r){
+  const st=$("st-"+id), out=$("out-"+id); if (!st||!out) return;
+  st.innerHTML = `<span class="pill ${r.exit===0?"ok":"bad"}">exit ${r.exit}</span> ${r.seconds}s`;
+  out.innerHTML = `<div class="out mono">${esc(r.output || "(no output)")}</div>`;
+}
+function copySsh(id){
+  const h = state.data.hosts.find(x=>x.id===id);
+  const c = `ssh ${h.port&&h.port!=22?"-p "+h.port+" ":""}${h.user?h.user+"@":""}${h.host}`;
+  navigator.clipboard && navigator.clipboard.writeText(c).then(()=>toast("Copied — paste it in the a-Shell terminal"), ()=>prompt("Copy this:", c));
+}
+function editHost(h){
+  h = h || {};
+  openSheet("custom", `
+    <h3 style="margin:0 0 6px">${h.id?"Edit host":"New host"}</h3>
+    <label class="f">Label</label><input id="e-label" value="${esc(h.label||"")}">
+    <label class="f">Host / IP</label><input id="e-host" class="mono" value="${esc(h.host||"")}" autocapitalize="off" autocorrect="off">
+    <div class="grid2"><div><label class="f">User</label><input id="e-user" class="mono" value="${esc(h.user||"")}" autocapitalize="off" autocorrect="off"></div>
+    <div><label class="f">Port</label><input id="e-port" type="number" value="${h.port||22}"></div></div>
+    <div class="row" style="margin-top:14px">
+      ${h.id?`<button class="btn red" onclick="delHost('${h.id}')">Delete</button>`:""}
+      <div class="grow"></div><button class="btn ghost" onclick="closeSheet()">Cancel</button>
+      <button class="btn indigo" onclick="saveHost('${h.id||""}')">Save</button></div>`);
+}
+async function saveHost(id){
+  const h = {id, label:$("e-label").value.trim(), host:$("e-host").value.trim(), user:$("e-user").value.trim(), port:+$("e-port").value||22};
+  if (!h.host) return toast("Host is required");
+  try{ state.data = await api("/api/hosts/save", h); closeSheet(); go("ssh"); }catch(e){ toast(e.message); }
+}
+async function delHost(id){ if (!confirm("Delete this host?")) return; state.data = await api("/api/hosts/delete",{id}); closeSheet(); renderHosts(); }
+function editSnippet(i){
+  const s = i==null ? {name:"",cmd:""} : state.data.snippets[i];
+  openSheet("custom", `
+    <h3 style="margin:0 0 6px">${i==null?"New snippet":"Edit snippet"}</h3>
+    <label class="f">Name</label><input id="sn-name" value="${esc(s.name)}">
+    <label class="f">Command</label><textarea id="sn-cmd" class="mono" rows="3" autocapitalize="off" autocorrect="off">${esc(s.cmd)}</textarea>
+    <div class="row" style="margin-top:14px">
+      ${i!=null?`<button class="btn red" onclick="saveSnippet(${i},true)">Delete</button>`:""}
+      <div class="grow"></div><button class="btn ghost" onclick="closeSheet()">Cancel</button>
+      <button class="btn indigo" onclick="saveSnippet(${i==null?"null":i})">Save</button></div>`);
+}
+async function saveSnippet(i, del){
+  const list = state.data.snippets.slice();
+  if (del) list.splice(i,1);
+  else { const s={name:$("sn-name").value.trim(), cmd:$("sn-cmd").value.trim()}; if(!s.name||!s.cmd) return toast("Name and command needed"); if (i==null) list.push(s); else list[i]=s; }
+  state.data = await api("/api/snippets/save",{snippets:list}); closeSheet(); renderHosts();
+}
+
+/* ---------- sheets ---------- */
+function openSheet(kind, html){
+  if (kind==="pub") html = `
+    <h3 style="margin:0 0 6px">Publish</h3>
+    <label class="f">Topic</label><input id="pub-t" class="mono" autocapitalize="off" autocorrect="off" value="${esc(localStorage.getItem("pubTopic")||"")}">
+    <label class="f">Payload</label><textarea id="pub-p" class="mono" rows="4"></textarea>
+    <div class="toggle"><span class="small">Retain</span><input type="checkbox" id="pub-r"></div>
+    <div class="row"><div class="grow"></div><button class="btn ghost" onclick="closeSheet()">Cancel</button><button class="btn pink" onclick="doPublish()">Send</button></div>`;
+  $("sheet-body").innerHTML = html;
+  $("sheet").classList.add("on"); $("sheet-bg").classList.add("on");
+}
+function closeSheet(){ $("sheet").classList.remove("on"); $("sheet-bg").classList.remove("on"); }
+async function doPublish(){
+  const t=$("pub-t").value.trim(); if(!t) return toast("Topic needed");
+  try{ localStorage.setItem("pubTopic", t); }catch(e){}
+  try{ await api("/api/mqtt/publish",{topic:t,payload:$("pub-p").value,retain:$("pub-r").checked}); closeSheet(); toast("Published"); }catch(e){ toast(e.message); }
+}
+
+loadInfo().then(()=>{ pollScan(); pollMqtt(); });
+</script>
+</body>
+</html>

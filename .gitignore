@@ -4,3 +4,8 @@ build.log
 errors.txt
 DerivedData/
 .DS_Store
+
+# a-Shell dashboard runtime files
+ashell/netkit_data.json
+ashell/.ssh_out_*
+__pycache__/
