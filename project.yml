@@ -1,0 +1,77 @@
+# Generate the Xcode project with:  brew install xcodegen && xcodegen
+name: NetKit
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+packages:
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    exactVersion: 1.99.6
+  Citadel:
+    url: https://github.com/orlandos-nl/Citadel
+    exactVersion: 0.12.1
+  # Declared directly so the app can import NIOCore / NIOSSH (same versions Citadel resolves).
+  swift-nio:
+    url: https://github.com/apple/swift-nio.git
+    from: 2.81.0
+  swift-nio-ssh:
+    url: https://github.com/Wellz26/swift-nio-ssh.git
+    minorVersion: 0.3.4
+  CocoaMQTT:
+    url: https://github.com/emqx/CocoaMQTT
+    from: 2.4.2
+
+targets:
+  NetKit:
+    type: application
+    platform: iOS
+    scheme: {}          # shared scheme so xcodebuild/CI can find it
+    sources:
+      - path: Sources
+    dependencies:
+      - package: SwiftTerm
+      - package: Citadel
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio-ssh
+        product: NIOSSH
+      - package: CocoaMQTT
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: NetKit
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSLocalNetworkUsageDescription: NetKit scans your local network, pings devices, and connects to SSH and MQTT servers on it.
+        NSBonjourServices:
+          - _ssh._tcp
+          - _sftp-ssh._tcp
+          - _http._tcp
+          - _https._tcp
+          - _mqtt._tcp
+          - _smb._tcp
+          - _workstation._tcp
+          - _device-info._tcp
+          - _ipp._tcp
+          - _printer._tcp
+          - _airplay._tcp
+          - _raop._tcp
+          - _googlecast._tcp
+          - _hap._tcp
+          - _companion-link._tcp
+          - _rfb._tcp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.netkit
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        # DEVELOPMENT_TEAM: ABCDE12345   # set yours here or in Xcode

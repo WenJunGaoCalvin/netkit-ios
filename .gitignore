@@ -1,0 +1,6 @@
+NetKit.xcodeproj/
+.build/
+build.log
+errors.txt
+DerivedData/
+.DS_Store
