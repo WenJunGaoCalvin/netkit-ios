@@ -127,7 +127,11 @@ nav button.on{color:var(--teal)} nav button.on .e{filter:none}
     <button class="tool" style="min-height:auto" onclick="quickPing('google.com','tcp',443,10)"><b>🌐 Internet</b><span class="mono">TCP 443 google.com</span></button>
   </div>
   <p class="tiny dim" style="margin:14px 4px">Runs on this iPhone, on whatever network it's joined. Keep a-Shell in the foreground while you use it.</p>
-  <button class="btn ghost" id="quit-home" style="width:100%;margin-bottom:12px" onclick="quitApp('quit-home')">⏻ Quit NetKit</button>
+  <div class="grid2" style="margin-bottom:8px">
+    <button class="btn ghost" id="update-btn" onclick="updateApp()">⬇︎ Update NetKit</button>
+    <button class="btn ghost" id="quit-home" onclick="quitApp('quit-home')">⏻ Quit NetKit</button>
+  </div>
+  <div class="tiny dim" style="text-align:center;margin-bottom:14px" id="version-line"></div>
 </section>
 
 <!-- SCAN -->
@@ -253,6 +257,23 @@ async function api(path, body){
   if (j && j.error) throw new Error(j.error);
   return j;
 }
+async function updateApp(){
+  const btn = $("update-btn"); if (btn.disabled) return;
+  btn.disabled = true; btn.textContent = "Checking…";
+  try{
+    const r = await api("/api/update",{});
+    if (r.changed){
+      btn.textContent = "✓ Updated";
+      $("version-line").innerHTML = `<b style="color:var(--green)">Updated to ${esc(r.version)}.</b> Quit and reopen NetKit to use it.`;
+      const q = $("quit-home"); q.classList.add("pink"); q.classList.remove("ghost");
+      toast("Updated. Quit and reopen NetKit to finish");
+    } else {
+      btn.textContent = "⬇︎ Update NetKit";
+      toast(`You're on the latest version (${r.version})`);
+    }
+  }catch(e){ btn.textContent = "⬇︎ Update NetKit"; toast(e.message); }
+  btn.disabled = false;
+}
 async function quitApp(btnId){
   const btn = $(btnId || "quit-btn");
   if (btn && !btn.dataset.armed){
@@ -285,6 +306,7 @@ async function loadInfo(){
   try{
     const j = await api("/api/info");
     state.net = j.net; state.data = j.data;
+    if ($("version-line") && !$("version-line").textContent) $("version-line").textContent = "NetKit " + (j.version||"");
     const n = j.net;
     $("h-ip").textContent = n ? n.ip : "No network";
     $("h-net").textContent = n ? `${n.name} · ${n.cidr} · router ${n.gateway}` : "Join Wi-Fi to scan";

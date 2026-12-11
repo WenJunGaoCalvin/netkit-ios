@@ -35,6 +35,8 @@ from urllib.parse import parse_qs, urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE = os.path.join(HERE, "netkit_data.json")
 UI_FILE = os.path.join(HERE, "netkit_ui.html")
+NETKIT_VERSION = "2026.12.11"
+REPO_RAW = "https://raw.githubusercontent.com/WenJunGaoCalvin/netkit-ios/main/ashell/"
 
 SCAN_PORTS = [22, 80, 443, 445, 554, 1883, 3389, 5000, 5900, 8080, 8443, 8883, 9100, 62078]
 QUICK_PORTS = [80, 443, 22, 62078, 445, 8080]  # liveness probe for hosts that ignore ping
@@ -1818,6 +1820,64 @@ class PasswordSetupJob:
                 "prompt": None, "kind": "setup", "host_id": self.host.get("id"), "command": self.command,
                 "installed": self.installed, "verified": self.verified}
 
+
+# ============================================================================
+# Self-update from GitHub
+# ============================================================================
+def _fetch(url):
+    """Download url. Tries Python's urllib, then a-Shell's curl (iOS Python may lack CA certs)."""
+    first = None
+    try:
+        import urllib.request
+        try:
+            import certifi
+            ctx = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            ctx = ssl.create_default_context()
+        with urllib.request.urlopen(url, timeout=25, context=ctx) as r:
+            return r.read()
+    except Exception as e:
+        first = e
+    tmp = os.path.join(HERE, f".dl_{secrets.token_hex(3)}")
+    try:
+        rc = os.system(f"curl -fsSL -o {_shq(tmp)} {_shq(url)}") if hasattr(os, "system") else 1
+        if rc == 0 and os.path.exists(tmp):
+            with open(tmp, "rb") as f:
+                data = f.read()
+            if data:
+                return data
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    raise RuntimeError(f"couldn't download {url.rsplit('/', 1)[-1]} ({first})")
+
+
+def self_update():
+    """Fetch the latest netkit.py and netkit_ui.html; replace them only if both look intact."""
+    py = _fetch(REPO_RAW + "netkit.py")
+    ui = _fetch(REPO_RAW + "netkit_ui.html")
+    compile(py, "netkit.py", "exec")  # refuses truncated or broken downloads
+    if b"__NETKIT_TOKEN__" not in ui or b"</html>" not in ui:
+        raise RuntimeError("downloaded page looks incomplete")
+    m = re.search(rb'NETKIT_VERSION = "([^"]+)"', py)
+    remote = m.group(1).decode() if m else "unknown"
+    here_py = os.path.join(HERE, "netkit.py")
+    changed = False
+    for path, data in ((here_py, py), (UI_FILE, ui)):
+        try:
+            with open(path, "rb") as f:
+                same = f.read() == data
+        except OSError:
+            same = False
+        if not same:
+            with open(path + ".new", "wb") as f:
+                f.write(data)
+            os.replace(path + ".new", path)
+            changed = True
+    return {"changed": changed, "version": remote, "current": NETKIT_VERSION}
+
 # ============================================================================
 # Persistence
 # ============================================================================
@@ -1939,7 +1999,7 @@ def make_handler(app: App):
                 return
             try:
                 if u.path == "/api/info":
-                    return self._send(200, {"net": primary_network(), "data": app.data})
+                    return self._send(200, {"net": primary_network(), "data": app.data, "version": NETKIT_VERSION})
                 if u.path == "/api/scan":
                     return self._send(200, app.scanner.snapshot())
                 if u.path == "/api/ping":
@@ -1966,6 +2026,11 @@ def make_handler(app: App):
             try:
                 b = self._body()
                 p = u.path
+                if p == "/api/update":
+                    try:
+                        return self._send(200, self_update())
+                    except Exception as e:
+                        return self._send(200, {"error": f"update failed: {e}"})
                 if p == "/api/quit":
                     self._send(200, {"ok": True})
                     threading.Thread(target=app.shutdown, daemon=True).start()
@@ -2133,7 +2198,7 @@ def main():
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     net = primary_network()
-    log(f"NetKit running at {url}")
+    log(f"NetKit {NETKIT_VERSION} running at {url}")
     log("Network:", f"{net['ip']} ({net['cidr']}) on {net['name']}" if net else "none")
     log("Keep a-Shell open while using the dashboard. Stop it with the Quit button (or Ctrl-C).")
     if not args.no_browser:
