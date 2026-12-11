@@ -15,16 +15,17 @@ It uses the Python standard library only, with no `pip install` needed.
 ## Install (once)
 
 1. Install **a-Shell** from the App Store. It's free.
-2. Open a-Shell and paste:
+2. Open a-Shell, paste this one command, and press Return:
    ```sh
-   mkdir -p ~/Documents/netkit && cd ~/Documents/netkit
-   curl -L -O https://raw.githubusercontent.com/WenJunGaoCalvin/netkit-ios/main/ashell/netkit.py
-   curl -L -O https://raw.githubusercontent.com/WenJunGaoCalvin/netkit-ios/main/ashell/netkit_ui.html
-   python3 netkit.py
+   curl -L --create-dirs -o ~/Documents/netkit/netkit.py https://raw.githubusercontent.com/WenJunGaoCalvin/netkit-ios/main/ashell/netkit.py -o ~/Documents/netkit/netkit_ui.html https://raw.githubusercontent.com/WenJunGaoCalvin/netkit-ios/main/ashell/netkit_ui.html
    ```
-3. When iOS asks whether a-Shell can find devices on your local network, tap **Allow**. Scans won't work without it.
+3. Start it:
+   ```sh
+   python3 ~/Documents/netkit/netkit.py
+   ```
+4. When iOS asks whether a-Shell can find devices on your local network, tap **Allow**. Scans won't work without it.
 
-To update later, run the two `curl` lines again.
+**Updating:** tap **⬇︎ Update NetKit** at the bottom of the Home tab, then Quit and reopen. Running the install command again also works.
 
 ## Run it
 
